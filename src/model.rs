@@ -148,6 +148,9 @@ pub struct Item {
     pub bh: f32,
     /// Recién agregada: cuando se sepa su tamaño, se achica para que entre en el lienzo.
     pub autofit: bool,
+    /// Traída de OBS: (x, y) es este punto de la fuente (0 a 1), hasta que se sepa su tamaño y pase a ser la esquina.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<[f32; 2]>,
 }
 
 impl Default for Item {
@@ -169,6 +172,7 @@ impl Default for Item {
             bw: 0.,
             bh: 0.,
             autofit: false,
+            anchor: None,
         }
     }
 }

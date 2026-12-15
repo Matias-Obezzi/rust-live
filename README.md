@@ -25,7 +25,10 @@ Para armar la carpeta que anda en cualquier PC (pide Rust y Node):
 
 Queda en `dist\rust-obs`: un solo `rust-obs.exe`. Tus escenas, las sesiones y los registros se guardan en `%USERPROFILE%\.rust-obs`.
 
-## Venir de Stream Kit
+## Venir de OBS o de Stream Kit
+
+**OBS**: en Ajustes → General, «Traer escenas de OBS…» y elegí la colección. Vienen escenas, grupos, fuentes, filtros, audio y transición; lo
+que no existe acá (plugins, un segundo lienzo vertical) queda en la lista «Para revisar». A OBS no se le cambia nada y Ctrl+Z lo deshace.
 
 **Stream Kit**: cerralo y, en Ajustes → General, tocá «Traer los datos de Stream Kit…» y elegí su carpeta `datos`.
 No abras los dos a la vez: compartirían las mismas sesiones de Twitch y Kick.
@@ -61,7 +64,7 @@ cualquier programa que corras acá puede usarlo.
 
 ## Lo que OBS tiene y esto no
 
-Cámara virtual, filtros de NVIDIA Broadcast, Speex, VST 3, captura de juegos por inyección (usa la captura de Windows), importar escenas de OBS,
+Cámara virtual, filtros de NVIDIA Broadcast, Speex, VST 3, captura de juegos por inyección (usa la captura de Windows),
 interactuar con una fuente de navegador y transiciones al mostrar u ocultar una fuente. El retardo de video llega a 500 ms y se transmite en H.264.
 
 ## Cómo está hecho

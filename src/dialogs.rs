@@ -41,6 +41,8 @@ pub enum Dialog {
     Settings(&'static str),
     /// Título y categoría del canal.
     Channel,
+    /// Las colecciones de OBS que hay y, cuando ya se trajo una, qué revisar.
+    Obs(Vec<(String, PathBuf)>, Option<Vec<String>>),
     Rename(Target, String),
     Quit,
 }
@@ -108,6 +110,7 @@ impl App {
             Dialog::Transition(Some(id)) => name(&Target::Scene(*id)).map(|n| format!("Transición al entrar a {n}")),
             Dialog::Settings(_) => Some("Ajustes".into()),
             Dialog::Channel => Some("Título y categoría".into()),
+            Dialog::Obs(..) => Some("Traer escenas de OBS".into()),
             Dialog::Rename(t, _) => name(t).map(|_| "Renombrar".into()),
             Dialog::Quit => Some("¿Cortar y salir?".into()),
         };
@@ -177,6 +180,7 @@ impl App {
             }
             Dialog::Settings(tab) => self.settings(ui, tab),
             Dialog::Channel => self.page(ui),
+            Dialog::Obs(all, done) => return self.obs(ui, all, done),
             Dialog::Rename(t, text) => {
                 let r = ui.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY));
                 if ui.memory(|m| m.focused().is_none()) && !r.lost_focus() {
@@ -273,6 +277,44 @@ impl App {
         ui.allocate_rect(r, egui::Sense::hover());
         self.kit_page(ui, r);
         self.page_at = Some(r);
+    }
+
+    fn obs(&mut self, ui: &mut Ui, all: &[(String, PathBuf)], done: &Option<Vec<String>>) -> bool {
+        if let Some(notes) = done {
+            ui.label("Listo, tus escenas ya están acá. Con Ctrl+Z vuelve todo como estaba.");
+            ui.add_space(6.);
+            ui.label(RichText::new("Para revisar").strong());
+            notes.iter().for_each(|n| _ = ui.label(format!("•  {n}")));
+            ui.add_space(6.);
+            return ui.button("Entendido").clicked();
+        }
+        ui.label("Trae las escenas, las fuentes, los filtros, el audio y la transición. Las escenas que ya tenés acá se quedan, y en OBS no se cambia nada.");
+        ui.add_space(6.);
+        let mut chosen = None;
+        for (name, path) in all {
+            if ui.add(egui::Button::new(name.as_str()).min_size(egui::vec2(220., 30.))).clicked() {
+                chosen = Some(Some(path.clone()));
+            }
+        }
+        if all.is_empty() {
+            ui.colored_label(DIM, "No se encontró OBS en esta PC. Si tenés la colección en un archivo, en OBS es Colección de escenas → Exportar.");
+        }
+        ui.add_space(6.);
+        if ui.button("Otro archivo…").clicked() {
+            chosen = Some(None);
+        }
+        if let Some(path) = chosen {
+            let sh = self.sh.clone();
+            std::thread::spawn(move || {
+                let _ = wasapi::initialize_mta();
+                let Some(path) = path.or_else(|| rfd::FileDialog::new().add_filter("Colección de OBS", &["json"]).pick_file()) else { return };
+                sh.send(match crate::obs::read(&path) {
+                    Ok(j) => crate::Cmd::Import(Box::new((j, crate::obs::Devices::now()))),
+                    Err(e) => crate::Cmd::Error(e),
+                });
+            });
+        }
+        false
     }
 
     fn settings(&mut self, ui: &mut Ui, tab: &mut &'static str) {
@@ -372,6 +414,10 @@ impl App {
             }
             "Atajos" => self.hotkey_list(ui),
             _ => {
+                if ui.button("Traer escenas de OBS…").clicked() {
+                    self.dialog = Some(Dialog::Obs(crate::obs::collections(), None));
+                }
+                ui.separator();
                 form(ui, "kit", |ui| {
                     check(ui, "Plataformas, delay, bot y chat", &mut s.kit.enabled);
                     path_row(ui, "Carpeta de datos", &mut s.kit.data, Picker::Folder);

@@ -75,6 +75,15 @@ pub fn devices(dir: Direction) -> Vec<String> {
     list().unwrap_or_default()
 }
 
+/// El nombre de cada dispositivo por su código de Windows.
+pub fn codes() -> std::collections::HashMap<String, String> {
+    let list = |dir| -> WasapiRes<Vec<(String, String)>> {
+        let all = DeviceEnumerator::new()?.get_device_collection(dir)?;
+        (0..all.get_nbr_devices()?).map(|i| all.get_device_at_index(i).and_then(|d| Ok((d.get_id()?, d.get_friendlyname()?)))).collect()
+    };
+    [Direction::Capture, Direction::Render].into_iter().flat_map(|d| list(d).unwrap_or_default()).collect()
+}
+
 fn device(name: &str, dir: Direction) -> WasapiRes<Device> {
     let e = DeviceEnumerator::new()?;
     if name.is_empty() { e.get_default_device(dir) } else { e.get_device_collection(dir)?.get_device_with_name(name) }

@@ -203,6 +203,17 @@ pub fn screens() -> Vec<Screen> {
     out
 }
 
+/// Cada pantalla por su código de Windows, el que guardan otros programas.
+pub fn screen_codes() -> std::collections::HashMap<String, String> {
+    let code = |id: &str| {
+        let mut d = DISPLAY_DEVICEW { cb: size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+        let ok = unsafe { EnumDisplayDevicesW(PCWSTR(wide(id).as_ptr()), 0, &mut d, 1) }.as_bool(); // 1: el código y no la descripción
+        let n = d.DeviceID.iter().position(|c| *c == 0)?;
+        ok.then(|| String::from_utf16_lossy(&d.DeviceID[..n]).to_lowercase())
+    };
+    screens().into_iter().filter_map(|s| Some((code(&s.id)?, s.id))).collect()
+}
+
 pub fn key_down(vk: u16) -> bool {
     unsafe { GetAsyncKeyState(vk as i32) as u16 & 0x8000 != 0 }
 }

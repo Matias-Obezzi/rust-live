@@ -2,6 +2,7 @@
 #![windows_subsystem = "windows"]
 
 mod agent;
+mod obs;
 mod audio;
 mod browser;
 mod capture;
@@ -41,6 +42,8 @@ pub enum Cmd {
     VstState { source: Id, filter: Id, state: String },
     Error(String),
     Info(String),
+    /// Una colección de OBS ya leída, con los dispositivos de esta PC.
+    Import(Box<(serde_json::Value, obs::Devices)>),
     /// Lo que pide un agente por el MCP: solo la interfaz sabe qué está andando.
     Agent(serde_json::Value, std::sync::mpsc::SyncSender<kit::Res<serde_json::Value>>),
     /// Avisa cuando todo lo mandado antes ya está aplicado.

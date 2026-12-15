@@ -113,6 +113,22 @@ pub fn fit(it: &mut Item, size: (f32, f32), canvas: (f32, f32), stretch: bool) {
     center(it, size, canvas);
 }
 
+/// OBS ubica y gira una fuente desde un punto suyo (una esquina, el centro); acá es la esquina de arriba y el giro es desde el centro.
+pub fn unanchor(it: &mut Item, size: (f32, f32)) {
+    let Some([ax, ay]) = it.anchor.take() else { return };
+    let (w, h) = match it.bounds {
+        Bounds::None => {
+            let (w, h) = cropped(it, size);
+            (w * it.sx, h * it.sy) // con signo: espejada, crece para el otro lado
+        }
+        _ => (it.bw, it.bh),
+    };
+    let (dx, dy) = ((0.5 - ax) * w, (0.5 - ay) * h);
+    let (s, c) = it.rot.to_radians().sin_cos();
+    let (cx, cy) = (it.x + dx * c - dy * s, it.y + dx * s + dy * c);
+    (it.x, it.y) = (cx - w.abs() / 2., cy - h.abs() / 2.);
+}
+
 pub fn center(it: &mut Item, size: (f32, f32), canvas: (f32, f32)) {
     let p = outline(it, size);
     (it.x, it.y) = (canvas.0 / 2. - p.hw, canvas.1 / 2. - p.hh);

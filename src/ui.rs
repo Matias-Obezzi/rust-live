@@ -490,6 +490,13 @@ impl App {
                 }
                 Cmd::Error(e) => self.toast(e, true),
                 Cmd::Info(e) => self.toast(e, false),
+                Cmd::Import(b) => {
+                    let busy = self.streaming || self.sh.outputs.lock().any();
+                    match crate::obs::import(&b.0, &self.p, &b.1, busy) {
+                        Ok((p, notes)) => (self.p, self.selected, self.dialog) = (p, 0, Some(Dialog::Obs(vec![], Some(notes)))),
+                        Err(e) => self.toast(e, true),
+                    }
+                }
                 Cmd::Done(tx) => waiting.push(tx),
                 Cmd::Agent(v, tx) => answers.push((self.agent(&v), tx)),
             }
@@ -551,14 +558,16 @@ impl App {
 
     /// Acomoda lo recién agregado cuando el motor ya sabe cuánto mide. No cuenta como otro paso para deshacer.
     fn autofit(&mut self) {
-        if !self.p.scenes.iter().any(|s| s.items.iter().any(|i| i.autofit)) {
+        if !self.p.scenes.iter().any(|s| s.items.iter().any(|i| i.autofit || i.anchor.is_some())) {
             return;
         }
         let sizes = self.sh.sizes.lock();
         let canvas = (self.p.settings.width as f32, self.p.settings.height as f32);
-        for it in self.p.scenes.iter_mut().flat_map(|s| &mut s.items).filter(|i| i.autofit) {
+        for it in self.p.scenes.iter_mut().flat_map(|s| &mut s.items).filter(|i| i.autofit || i.anchor.is_some()) {
             let Some(&size) = sizes.get(&it.source) else { continue };
-            if size.0 > canvas.0 || size.1 > canvas.1 {
+            if it.anchor.is_some() {
+                edit::unanchor(it, size);
+            } else if size.0 > canvas.0 || size.1 > canvas.1 {
                 edit::fit(it, size, canvas, false);
             } else {
                 edit::center(it, size, canvas);
@@ -1537,6 +1546,9 @@ impl App {
         let items = self.p.scene(scene).map_or(vec![], |s| s.items.iter().map(|i| (i.id, i.source, i.visible, i.locked)).collect());
         if items.is_empty() {
             ui.colored_label(DIM, "Esta escena está vacía. Agregá una pantalla, un juego o tu cámara con el +.");
+            if self.p.scenes.len() == 1 && ui.button("Traer mis escenas de OBS…").clicked() {
+                self.open(Dialog::Obs(crate::obs::collections(), None));
+            }
         }
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             for (id, source, visible, locked) in items {
