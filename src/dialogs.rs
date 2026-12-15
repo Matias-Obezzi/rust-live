@@ -1,6 +1,6 @@
 //! Las ventanitas: propiedades, filtros, transformación, audio avanzado, transición y ajustes.
 use crate::model::*;
-use crate::ui::{ACCENT, App, Capture, Tab, DIM, RED, bold, icon_button, reorder, shift};
+use crate::ui::{ACCENT, App, Capture, Tab, DIM, RED, help_button, icon_button, reorder, shift};
 use crate::panes::Pane;
 use crate::{audio, kit, obsws, text, video, win};
 use egui::{Color32, DragValue, Grid, RichText, ScrollArea, Slider, Ui};
@@ -322,9 +322,16 @@ impl App {
         egui::Panel::left("secciones").resizable(false).default_size(172.).frame(egui::Frame::new().inner_margin(egui::Margin { right: 10, ..Default::default() })).show(ui, |ui| {
             ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
                 for (name, url) in SECTIONS {
-                    if ui.add(egui::Button::selectable(*tab == name, name).min_size(egui::vec2(0., 28.))).clicked() {
+                    let r = ui.add(egui::Button::selectable(*tab == name, name).min_size(egui::vec2(0., 28.)));
+                    if r.clicked() {
                         (*tab, self.page_url) = (name, url.into());
                         self.capture = None;
+                    }
+                    if *tab == name && !url.is_empty() {
+                        let at = egui::Rect::from_min_max(r.rect.right_top() - egui::vec2(28., 0.), r.rect.right_bottom());
+                        if ui.put(at, help_button()).on_hover_text("Cómo se usa").clicked() {
+                            self.page_dock.help();
+                        }
                     }
                 }
             });
@@ -333,8 +340,6 @@ impl App {
             if SECTIONS.iter().any(|s| s.0 == *tab && !s.1.is_empty()) {
                 return self.page(ui);
             }
-            ui.label(bold(tab).size(16.));
-            ui.add_space(6.);
             ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.section(ui, tab));
         });
     }

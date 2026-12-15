@@ -127,6 +127,7 @@ export default function Consumo() {
     <>
       <Encabezado
         titulo="Consumo y red"
+        enVentana={location.hash === '#panel' ? '' : undefined} // suelto en el estudio no tiene al lado el signo de Ajustes
         acciones={
           <span className="rounded-full bg-muted px-3 py-1 text-sm font-semibold">
             {error ? 'Sin respuesta' : !d || d.total.cpu === null ? 'Midiendo…' : `${cpu(d.total.cpu)} de CPU · ${mb(d.total.ram)}`}

@@ -9,7 +9,8 @@ import { cn } from '@/lib/utils'
 
 /**
  * Título de la página, acciones a la derecha y un botón "Cómo se usa" que abre el tutorial de la pantalla.
- * `enVentana`: lo que va en lugar del título adentro de Rust Live, donde a veces ya está a la vista. Ahí la ayuda cierra la fila.
+ * Adentro de Rust Live el título ya está a la vista y la ayuda la abre el signo de la ventana (evento `ayuda`). Donde no hay
+ * ese signo, `enVentana` es lo que ocupa el lugar del título y el botón cierra la fila.
  */
 export function Encabezado({
   titulo,
@@ -22,18 +23,26 @@ export function Encabezado({
   ayuda?: React.ReactNode
   enVentana?: React.ReactNode
 }) {
-  const sinTitulo = !!ventana && enVentana !== undefined
+  const [abierta, setAbierta] = React.useState(false)
+  React.useEffect(() => {
+    const abrir = () => setAbierta(true)
+    window.addEventListener('ayuda', abrir)
+    return () => window.removeEventListener('ayuda', abrir)
+  }, [])
+  const signoAfuera = !!ventana && enVentana === undefined
   return (
-    <header className={cn('flex flex-wrap items-center', ventana ? 'gap-1' : 'mb-5 gap-3', ventana && !sinTitulo && 'mb-3')}>
-      <h1 className={cn('font-bold tracking-tight', ventana ? 'text-base' : 'text-xl md:text-2xl', sinTitulo && 'sr-only')}>{titulo}</h1>
-      {sinTitulo && enVentana}
+    <header className={cn('flex flex-wrap items-center', ventana ? 'gap-1' : 'mb-5 gap-3', signoAfuera && acciones && 'mb-3')}>
+      <h1 className={cn('text-xl font-bold tracking-tight md:text-2xl', ventana && 'sr-only')}>{titulo}</h1>
+      {ventana && enVentana}
       {ayuda && (
-        <Dialog>
-          <DialogTrigger asChild>
-            <Button variant="ghost" size="icon" className={cn('size-8 text-muted-foreground', sinTitulo && 'order-last')} aria-label="Cómo se usa" title="Cómo se usa">
-              <CircleHelpIcon />
-            </Button>
-          </DialogTrigger>
+        <Dialog open={abierta} onOpenChange={setAbierta}>
+          {!signoAfuera && (
+            <DialogTrigger asChild>
+              <Button variant="ghost" size="icon" className={cn('size-8 text-muted-foreground', ventana && 'order-last')} aria-label="Cómo se usa" title="Cómo se usa">
+                <CircleHelpIcon />
+              </Button>
+            </DialogTrigger>
+          )}
           <DialogContent className="sm:max-w-xl">
             <DialogHeader>
               <DialogTitle>Cómo se usa: {titulo}</DialogTitle>

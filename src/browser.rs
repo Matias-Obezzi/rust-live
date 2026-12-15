@@ -370,6 +370,12 @@ impl Docks {
 }
 
 impl Dock {
+    /// Abre la ayuda de la página: el signo de pregunta está en la ventana.
+    pub fn help(&self) {
+        if let Some(c) = self.controller.borrow().as_ref() {
+            let _ = unsafe { c.CoreWebView2().and_then(|w| w.ExecuteScript(&HSTRING::from("dispatchEvent(new Event('ayuda'))"), None)) };
+        }
+    }
     pub fn url(&self) -> &str {
         &self.url
     }

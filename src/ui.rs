@@ -44,7 +44,11 @@ pub fn icon(c: char) -> RichText {
 pub fn icon_button(ui: &mut Ui, c: char, help: &str) -> egui::Response {
     ui.add(egui::Button::new(icon(c)).min_size(vec2(26., 24.))).on_hover_text(help)
 }
-pub fn bold(t: &str) -> RichText {
+/// El signo de pregunta que abre la ayuda de una página.
+pub fn help_button() -> egui::Button<'static> {
+    egui::Button::new(icon('\u{E897}')).frame(false)
+}
+fn bold(t: &str) -> RichText {
     RichText::new(t).family(FontFamily::Name("bold".into()))
 }
 
@@ -169,7 +173,7 @@ pub struct App {
     usage_dock: Dock,
     screens_dock: Dock,
     /// La página abierta adentro de una ventanita. Aparte de la de pantallas, para no perderle cambios sin guardar.
-    page_dock: Dock,
+    pub page_dock: Dock,
     /// Dónde van los paneles web en este cuadro.
     chat_at: Option<Rect>,
     usage_at: Option<Rect>,
@@ -941,7 +945,7 @@ impl App {
         let (chat, usage, screens, page) = (place(self.chat_at), place(self.usage_at), place(self.screens_at), place(self.page_at));
         let h = hwnd(window);
         self.docks.show(&mut self.chat_dock, h, &kit.url("/chat"), chat, &all, round);
-        self.docks.show(&mut self.usage_dock, h, &kit.url("/metricas"), usage, &all, round);
+        self.docks.show(&mut self.usage_dock, h, &kit.url("/metricas#panel"), usage, &all, round);
         self.docks.show(&mut self.screens_dock, h, &kit.url("/pantallas"), screens, &all, round);
         let url = if page.is_some() { kit.url(&self.page_url) } else { self.page_dock.url().into() }; // cerrada: queda como estaba
         self.docks.show(&mut self.page_dock, h, &url, page, &above, round);
@@ -1038,6 +1042,9 @@ impl App {
             ui.add_space(8.);
             ui.selectable_value(&mut self.tab, Tab::Studio, "Estudio");
             ui.selectable_value(&mut self.tab, Tab::Screens, "Pantallas").on_hover_text("Chat, alertas, marcos y metas para mostrar en tus escenas");
+            if self.tab == Tab::Screens && ui.add(help_button()).on_hover_text("Cómo se usa").clicked() {
+                self.screens_dock.help();
+            }
             ui.add_space(8.);
             let (undo, redo) = (!self.undo.is_empty(), !self.redo.is_empty());
             if ui.add_enabled(undo, egui::Button::new(icon('\u{E7A7}'))).on_hover_text("Deshacer (Ctrl+Z)").clicked() {
