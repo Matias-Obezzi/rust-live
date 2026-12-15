@@ -1,11 +1,11 @@
 // Bot: comandos, mensajes automáticos y frases que banean. Se carga una vez y se guarda todo junto.
 import * as React from 'react'
-import { Columnas, Encabezado, Seccion } from '@/components/pagina'
+import { BarraGuardar, Columnas, Encabezado, Seccion } from '@/components/pagina'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
-import { ApiError, post, ventana } from '@/lib/api'
+import { ApiError, post } from '@/lib/api'
 import { type BotEstado, useEstado } from '@/lib/estado'
 import { Enlace } from '@/lib/router'
 import { cn } from '@/lib/utils'
@@ -365,14 +365,7 @@ export default function Pagina() {
         </Seccion>
       </Columnas>
 
-      <div className={cn('sticky flex flex-wrap items-center gap-3 rounded-xl border bg-card p-3 shadow-sm [@media(max-height:600px)]:static', ventana ? 'bottom-2' : 'bottom-[calc(3.5rem+env(safe-area-inset-bottom)+0.5rem)] md:bottom-4')}>
-        <Button disabled={!sucio} loading={guardando} onClick={guardar} className="max-sm:w-full">
-          Guardar
-        </Button>
-        <p aria-live="polite" className={cn('min-w-48 flex-1 text-sm', msg.error ? 'text-destructive' : 'text-muted-foreground')}>
-          {msg.texto}
-        </p>
-      </div>
+      <BarraGuardar guardar={guardar} guardando={guardando} disabled={!sucio} msg={msg} />
       {info?.bot.aviso && <p className="text-sm text-muted-foreground">Último aviso del bot: {info.bot.aviso}</p>}
     </div>
   )

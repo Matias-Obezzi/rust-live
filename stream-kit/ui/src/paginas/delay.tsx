@@ -2,9 +2,8 @@
 // y la prioridad se cambian en Configuración) y qué se muestra mientras se junta el delay.
 import { EyeIcon, EyeOffIcon, GaugeIcon, RadioIcon, SettingsIcon, TimerIcon, VideoOffIcon } from 'lucide-react'
 import * as React from 'react'
-import { Encabezado, Seccion } from '@/components/pagina'
+import { BarraGuardar, Encabezado, Seccion } from '@/components/pagina'
 import { Button } from '@/components/ui/button'
-import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NumberField } from '@/components/ui/number-field'
@@ -276,6 +275,7 @@ function Relleno({ s, refrescar }: { s: Estado; refrescar: () => void }) {
   }
 
   return (
+    <>
     <Seccion titulo="Qué se muestra mientras se activa el delay" descripcion="Se aplica la próxima vez que actives el delay.">
       <div className="space-y-4">
         <SegmentedControl value={modo} onValueChange={cambiar((v: string) => setModo(v as Modo))} aria-label="Tipo" className="max-w-full">
@@ -339,16 +339,10 @@ function Relleno({ s, refrescar }: { s: Estado; refrescar: () => void }) {
           </div>
         )}
         <p className="text-sm">{estimado}</p>
-        <div className="flex flex-wrap items-center gap-3">
-          <Button onClick={guardar}>Guardar</Button>
-          {msg && (
-            <p aria-live="polite" className={cn('text-sm', msg.error ? 'text-destructive' : 'text-muted-foreground')}>
-              {msg.texto}
-            </p>
-          )}
-        </div>
       </div>
     </Seccion>
+    <BarraGuardar guardar={guardar} msg={msg ?? { texto: 'Guarda qué se muestra mientras se activa el delay.' }} />
+    </>
   )
 }
 
@@ -431,7 +425,8 @@ export default function Delay() {
 
       <div className="space-y-4">
         <div className="grid items-start gap-4 *:min-w-0 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-          <Card className="gap-4 p-4 shadow-none">
+          <Seccion titulo="Vista previa" descripcion="Lo que ve tu audiencia y lo que manda el estudio.">
+            <div className="grid gap-4">
             {preview && (
               <div className="grid grid-cols-2 gap-2 sm:gap-3">
                 <Cuadro cual="out" titulo="En el stream" sub="lo que ve tu audiencia" activo={preview} />
@@ -469,7 +464,8 @@ export default function Delay() {
             {s && !s.obs && s.mode === 'live' && (
               <p className="text-center text-xs text-muted-foreground">El delay se activa cuando estás transmitiendo.</p>
             )}
-          </Card>
+            </div>
+          </Seccion>
 
           <Seccion titulo="Plataformas" descripcion="El interruptor pausa una sin cortar las demás.">
             {s && (

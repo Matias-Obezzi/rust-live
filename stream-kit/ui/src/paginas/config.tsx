@@ -3,7 +3,7 @@
 import { ChevronRightIcon } from 'lucide-react'
 import * as React from 'react'
 import { Celular } from '@/components/celular'
-import { Columnas, Encabezado, Seccion } from '@/components/pagina'
+import { BarraGuardar, Columnas, Encabezado, Seccion } from '@/components/pagina'
 import { Confirmer, confirm } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -592,7 +592,7 @@ export default function Pagina() {
         <TabsContent value="prioridades">
           <Prioridades />
         </TabsContent>
-        <TabsContent value="botonera" className="grid max-w-3xl gap-4">
+        <TabsContent value="botonera" className={cn('grid gap-4', !ventana && 'max-w-3xl')}>
           <SeccionBotonera />
           <Celular />
         </TabsContent>
@@ -692,7 +692,7 @@ export default function Pagina() {
               </TabsContent>
 
               {solo.map((t) => (
-                <TabsContent key={t} value={t} className="grid max-w-3xl gap-3">
+                <TabsContent key={t} value={t} className={cn('grid gap-4', !ventana && 'max-w-3xl')}>
                   <Transmision tab={t} />
                   <p className={hint}>
                     {t === 'otras'
@@ -706,14 +706,7 @@ export default function Pagina() {
 
           {/* en las demás pestañas no hay nada que guardar: la clave se agrega con su botón */}
           {listo === true && (tab === 'twitch' || tab === 'kick') && (
-            <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-card p-3">
-              <p role="status" className={cn('min-w-0 flex-1 basis-48 text-sm', msg.error ? 'text-destructive' : 'text-muted-foreground')}>
-                {msg.texto}
-              </p>
-              <Button disabled={guardando} onClick={guardar}>
-                Guardar
-              </Button>
-            </div>
+            <BarraGuardar guardar={guardar} guardando={guardando} msg={msg.texto ? msg : { texto: 'Guarda los datos de tu app. La clave de transmisión se guarda con su propio botón.' }} />
           )}
         </TabsContent>
       </Tabs>

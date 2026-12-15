@@ -149,6 +149,8 @@
 
 @layer base {
   * {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in oklab, var(--muted-foreground) 45%, transparent) transparent;
     border-color: var(--border);
     outline-color: color-mix(in oklab, var(--ring) 50%, transparent);
   }
@@ -216,6 +218,11 @@
     --chart-3: oklch(0.7 0.16 60);
     --chart-4: oklch(0.6 0.18 240);
     --chart-5: oklch(0.6 0.22 20);
+}
+
+/* el mismo ancho haya o no para bajar */
+.fija {
+    scrollbar-gutter: stable;
 }
 
 .ventanita body {

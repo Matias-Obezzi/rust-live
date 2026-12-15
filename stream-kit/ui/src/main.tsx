@@ -16,7 +16,7 @@ tema()
 claro.addEventListener('change', tema)
 linksAfuera()
 // las que se abren adentro de una ventanita toman su color
-if (ventana && !['/chat', '/pantallas'].includes(location.pathname)) document.documentElement.classList.add('ventanita')
+if (ventana && !['/chat', '/pantallas'].includes(location.pathname)) document.documentElement.classList.add('ventanita', ...(location.hash === '#panel' ? [] : ['fija']))
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

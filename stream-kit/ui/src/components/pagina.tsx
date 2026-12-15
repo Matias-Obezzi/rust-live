@@ -86,6 +86,35 @@ export function Seccion({
   )
 }
 
+/** La barra de guardar: siempre abajo a la vista, con el botón a la izquierda y lo que pasó al lado. */
+export function BarraGuardar({
+  guardar,
+  msg,
+  guardando,
+  disabled,
+}: {
+  guardar: () => void
+  msg: { texto: string; error?: boolean }
+  guardando?: boolean
+  disabled?: boolean
+}) {
+  return (
+    <div
+      className={cn(
+        'sticky z-(--z-raised) flex flex-wrap items-center gap-3 rounded-xl border bg-card p-3 shadow-sm [@media(max-height:600px)]:static',
+        ventana ? 'bottom-2' : 'bottom-[calc(3.5rem+env(safe-area-inset-bottom)+0.5rem)] md:bottom-4',
+      )}
+    >
+      <Button disabled={disabled} loading={guardando} onClick={guardar} className="max-sm:w-full">
+        Guardar
+      </Button>
+      <p aria-live="polite" className={cn('min-w-48 flex-1 text-sm', msg.error ? 'text-destructive' : 'text-muted-foreground')}>
+        {msg.texto}
+      </p>
+    </div>
+  )
+}
+
 /** Columnas que se apilan en angosto: una sola en el panel de OBS, dos o más en pantalla grande. */
 export function Columnas({ className, children }: { className?: string; children: React.ReactNode }) {
   return <div className={cn('grid gap-4 *:min-w-0 lg:grid-cols-2', className)}>{children}</div>

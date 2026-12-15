@@ -320,7 +320,7 @@ export default function Consumo() {
         ayuda={AYUDA}
       />
       <div className="space-y-4">
-        <Seccion>
+        <Seccion titulo="Partes" descripcion="Lo que usa cada una ahora.">
           <Table>
             <TableHeader>
               <TableRow>
