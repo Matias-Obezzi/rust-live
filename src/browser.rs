@@ -18,8 +18,12 @@ use windows::System::DispatcherQueueController;
 use windows::UI::Composition::{Compositor, ContainerVisual};
 use windows::Win32::Foundation::{E_POINTER, HWND, RECT};
 use windows::Win32::System::WinRT::{CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT, DispatcherQueueOptions};
-use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, QS_ALLINPUT};
-use windows::core::{Error, HSTRING, Interface, PCWSTR, Result};
+use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, RGN_DIFF, SetWindowRgn};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DestroyWindow, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, QS_ALLINPUT, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER,
+    SetWindowPos, ShowWindow, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+};
+use windows::core::{Error, HSTRING, Interface, PCWSTR, Result, w};
 use windows_numerics::Vector2;
 
 /// WebView2 se come los errores de lo que corre en sus avisos: se anotan antes de devolverlos.
@@ -261,11 +265,15 @@ pub struct Dock {
     asked: bool,
     url: String,
     shown: Option<[i32; 4]>,
+    /// La página va en una ventana propia, para poder recortarla.
+    host: HWND,
+    holes: Vec<[i32; 4]>,
 }
 
 impl Docks {
-    /// Muestra la página en esa parte de la ventana (píxeles: izquierda, arriba, derecha, abajo), o la esconde.
-    pub fn show(&mut self, dock: &mut Dock, parent: HWND, url: &str, place: Option<[i32; 4]>) {
+    /// Muestra la página en esa parte de la ventana (píxeles: izquierda, arriba, derecha, abajo), o la esconde. Windows la dibuja
+    /// encima de todo lo nuestro: en `holes` se recorta, para que se vea y se pueda tocar lo que flota ahí.
+    pub fn show(&mut self, dock: &mut Dock, parent: HWND, url: &str, place: Option<[i32; 4]>, holes: &[[i32; 4]], round: i32) {
         if self.broken.take() {
             (self.asked, self.times) = (false, self.times + 1);
             self.env.take();
@@ -273,6 +281,9 @@ impl Docks {
         if dock.made != self.times {
             if let Some(c) = dock.controller.take() {
                 let _ = unsafe { c.Close() };
+            }
+            if !dock.host.is_invalid() {
+                let _ = unsafe { DestroyWindow(dock.host) };
             }
             *dock = Dock { made: self.times, ..Dock::default() };
         }
@@ -288,6 +299,11 @@ impl Docks {
         }
         if let (false, Some(env)) = (dock.asked, self.env.borrow().as_ref()) {
             dock.asked = true;
+            let style = WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
+            match unsafe { CreateWindowExW(Default::default(), w!("STATIC"), PCWSTR::null(), style, 0, 0, 1, 1, Some(parent), None, None, None) } {
+                Ok(h) => dock.host = h,
+                Err(e) => return crate::log(&format!("Paneles: {e}")),
+            }
             let (slot, broken) = (dock.controller.clone(), self.broken.clone());
             let done = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |r, c| {
                 r?;
@@ -297,7 +313,7 @@ impl Docks {
                 *slot.borrow_mut() = c;
                 Ok(())
             }));
-            let _ = unsafe { env.CreateCoreWebView2Controller(parent, &done) };
+            let _ = unsafe { env.CreateCoreWebView2Controller(dock.host, &done) };
         }
         let c = dock.controller.borrow();
         let Some(c) = c.as_ref() else { return };
@@ -305,9 +321,29 @@ impl Docks {
             if place != dock.shown {
                 dock.shown = place;
                 if let Some([left, top, right, bottom]) = place {
-                    let _ = c.SetBounds(RECT { left, top, right, bottom });
+                    let (w, h) = (right - left, bottom - top);
+                    let _ = SetWindowPos(dock.host, None, left, top, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
+                    let _ = c.SetBounds(RECT { left: 0, top: 0, right: w, bottom: h });
                 }
+                let _ = ShowWindow(dock.host, if place.is_some() { SW_SHOWNA } else { SW_HIDE });
                 let _ = c.SetIsVisible(place.is_some());
+            }
+            if let Some([left, top, right, bottom]) = place {
+                let holes: Vec<_> = holes
+                    .iter()
+                    .filter(|h| h[0] < right && h[2] > left && h[1] < bottom && h[3] > top)
+                    .map(|h| [h[0] - left, h[1] - top, h[2] - left, h[3] - top])
+                    .collect();
+                if holes != dock.holes {
+                    let all = (!holes.is_empty()).then(|| CreateRectRgn(0, 0, 1 << 15, 1 << 15)); // sobra: la ventana corta antes
+                    for [l, t, r, b] in &holes {
+                        let hole = CreateRoundRectRgn(*l, *t, *r + 1, *b + 1, round, round);
+                        CombineRgn(all, all, Some(hole), RGN_DIFF);
+                        let _ = DeleteObject(hole.into());
+                    }
+                    SetWindowRgn(dock.host, all, true);
+                    dock.holes = holes;
+                }
             }
             if dock.url != url {
                 dock.url = url.into();

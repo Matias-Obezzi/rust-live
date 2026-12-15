@@ -888,20 +888,18 @@ impl App {
         }
         self.kit_was_ready = ready;
         let scale = window.scale_factor() as f32;
-        let covered = |r: Rect| {
-            self.ctx.memory(|m| {
-                let layers = m.areas().visible_layer_ids();
-                layers.iter().filter(|l| l.order > egui::Order::Background).any(|l| m.area_rect(l.id).is_some_and(|a| a.intersects(r)))
-            })
-        };
-        let place = |r: Option<Rect>| {
-            let r = r.filter(|r| ready && !covered(*r))?;
-            Some([r.left(), r.top(), r.right(), r.bottom()].map(|v| (v * scale).round() as i32))
-        };
+        let px = |r: Rect| [r.left(), r.top(), r.right(), r.bottom()].map(|v| (v * scale).round() as i32);
+        let place = |r: Option<Rect>| r.filter(|_| ready).map(px);
+        // ventanas, menús y avisos que pasan por encima
+        let floating: Vec<_> = self.ctx.memory(|m| {
+            let layers = m.areas().visible_layer_ids();
+            layers.iter().filter(|l| l.order > egui::Order::Background).filter_map(|l| m.area_rect(l.id)).map(px).collect()
+        });
+        let round = (12. * scale) as i32;
         let (chat, page) = (place(self.chat_at), place(self.kit_at));
         let h = hwnd(window);
-        self.docks.show(&mut self.chat_dock, h, &kit.url("/chat"), chat);
-        self.docks.show(&mut self.kit_dock, h, &kit.url("/"), page);
+        self.docks.show(&mut self.chat_dock, h, &kit.url("/chat"), chat, &floating, round);
+        self.docks.show(&mut self.kit_dock, h, &kit.url("/"), page, &floating, round);
     }
 
     /// El programa a pantalla completa en otro monitor.
@@ -958,7 +956,7 @@ impl App {
             Some(c) => Rect::from_min_max(ui.ctx().content_rect().min, pos2(c.left() - 8., ui.ctx().content_rect().bottom())),
             None => ui.ctx().content_rect(),
         };
-        self.dialogs(ui.ctx(), area);
+        self.dialogs(ui.ctx());
         self.show_toasts(ui.ctx(), area);
         self.shortcuts(ui.ctx());
     }

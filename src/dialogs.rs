@@ -58,7 +58,8 @@ impl App {
         });
     }
 
-    pub fn dialogs(&mut self, ctx: &egui::Context, area: egui::Rect) {
+    pub fn dialogs(&mut self, ctx: &egui::Context) {
+        let area = ctx.content_rect();
         let Some(mut d) = self.dialog.take() else { return };
         let name = |t: &Target| match t {
             Target::Source(id) => self.p.source(*id).map(|s| s.name.clone()),
