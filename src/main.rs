@@ -9,6 +9,7 @@ mod engine;
 mod filters;
 mod gpu;
 mod model;
+mod obsws;
 mod output;
 mod safe;
 mod text;
