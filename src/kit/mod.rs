@@ -5,6 +5,7 @@ pub mod bot;
 pub mod botcfg;
 pub mod channel;
 pub mod core;
+pub mod deck;
 pub mod flv;
 pub mod http;
 pub mod metrics;
