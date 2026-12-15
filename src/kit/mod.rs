@@ -10,6 +10,7 @@ pub mod http;
 pub mod net;
 pub mod outputs;
 pub mod priority;
+pub mod scenes;
 pub mod screens;
 
 use crate::model;
