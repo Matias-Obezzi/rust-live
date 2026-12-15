@@ -22,6 +22,7 @@ mod panes;
 mod safe;
 mod streamkit;
 mod text;
+mod tray;
 mod ui;
 mod video;
 mod vst;
@@ -44,6 +45,8 @@ pub enum Cmd {
     VstState { source: Id, filter: Id, state: String },
     Error(String),
     Info(String),
+    /// Salir, preguntando antes si hay algo andando.
+    Quit,
     /// Una colección de OBS ya leída, con los dispositivos de esta PC.
     Import(Box<(serde_json::Value, obs::Devices)>),
     /// Lo que pide un agente por el MCP: solo la interfaz sabe qué está andando.
@@ -85,6 +88,10 @@ pub struct Shared {
     /// Vueltas del motor y del audio, y la ventana: con eso se ve si algo se colgó.
     pub beats: [AtomicU64; 2],
     pub window: AtomicIsize,
+    /// La ventana ya se mostró por primera vez.
+    pub shown: AtomicBool,
+    /// Hay ícono al lado del reloj: se puede esconder la ventana.
+    pub tray: AtomicBool,
     cmds: Sender<Cmd>,
 }
 
@@ -108,6 +115,8 @@ impl Shared {
             on_air: AtomicBool::new(false),
             beats: Default::default(),
             window: AtomicIsize::new(0),
+            shown: AtomicBool::new(false),
+            tray: AtomicBool::new(false),
             cmds,
         };
         (Arc::new(sh), rx)
@@ -185,7 +194,7 @@ fn studio() {
     let s = sh.clone();
     safe::keep("Vigía", move || watchdog(&s));
     agent::serve(&sh);
-    let each: [(&str, fn(&Arc<Shared>)); 4] = [("Motor de video", engine::run), ("Audio", audio::run), ("obs-websocket", obsws::run), ("Estado de las plataformas", streamkit::run)];
+    let each: [(&str, fn(&Arc<Shared>)); 5] = [("Ícono de la bandeja", tray::run), ("Motor de video", engine::run), ("Audio", audio::run), ("obs-websocket", obsws::run), ("Estado de las plataformas", streamkit::run)];
     for (name, f) in each {
         let sh = sh.clone();
         safe::keep(name, move || f(&sh));

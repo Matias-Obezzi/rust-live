@@ -125,7 +125,7 @@ impl App {
         };
         // adentro llevan una página, que tiene su propio desplazamiento
         let tall = matches!(d, Dialog::Settings(_) | Dialog::Channel);
-        let height = if width < 400. { 90. } else if tall { (area.height() - 120.).min(700.) } else { 400. };
+        let height = if matches!(d, Dialog::Quit) { 112. } else if width < 400. { 90. } else if tall { (area.height() - 120.).min(700.) } else { 400. };
         let (mut open, mut done) = (true, false);
         let shown = egui::Window::new(title)
             .id(egui::Id::new("dialogo").with(std::mem::discriminant(&d)))

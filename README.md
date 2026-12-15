@@ -13,6 +13,7 @@ Estudio de streaming y grabación para Windows 10/11, hecho en Rust: escenas, mu
 - **En vivo**: multistream, delay a demanda, chat unificado, bot, título y categoría, y pantallas con chat, alertas y metas para tus escenas.
 - **A tu gusto**: los paneles se arrastran del título, se agrupan en pestañas al soltar uno en el medio de otro y se ensanchan del borde; escenas, fuentes y filtros se ordenan arrastrando.
 - **obs-websocket 5**: Stream Deck y otros controles se conectan como a OBS (los pedidos más usados, no todos).
+- **Al lado del reloj**: si cerrás la ventana en vivo, la transmisión sigue. El ícono es verde sin delay, amarillo mientras se aplica y violeta con delay; con clic derecho se activa, se vuelve al vivo, se corta o se sale.
 
 ## Usarlo
 

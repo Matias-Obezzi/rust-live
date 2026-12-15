@@ -6,7 +6,7 @@ use crate::gpu::{FULL, Gpu, Srv};
 use crate::model::*;
 use crate::output::{self, Output};
 use crate::panes::{Layout, Pane};
-use crate::{Cmd, agent, Shared, dsp, kit, log, safe, streamkit, win};
+use crate::{Cmd, agent, Shared, dsp, kit, log, safe, streamkit, tray, win};
 use egui::{Align2, Color32, CursorIcon, DragAndDrop, FontFamily, FontId, Panel, Pos2, Rect, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -21,12 +21,14 @@ use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SW_HIDE, ShowWindow, WM_CLOSE};
 use windows::core::Interface;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use winit::window::{Fullscreen, Window, WindowId};
+use winit::platform::windows::{CornerPreference, IconExtWindows, WindowAttributesExtWindows};
+use winit::window::{Fullscreen, Icon, Window, WindowId};
 
 pub const ACCENT: Color32 = Color32::from_rgb(0x8b, 0x5c, 0xf6);
 const BACK: Color32 = Color32::from_rgb(0x08, 0x08, 0x0b);
@@ -45,6 +47,23 @@ pub fn icon(c: char) -> RichText {
 pub fn icon_button(ui: &mut Ui, c: char, help: &str) -> egui::Response {
     ui.add(egui::Button::new(icon(c)).min_size(vec2(26., 24.))).on_hover_text(help)
 }
+const BAR: f32 = 42.;
+
+fn app_icon() -> Option<Icon> {
+    Icon::from_resource(1, Some(winit::dpi::PhysicalSize::new(48, 48))).ok()
+}
+
+/// Minimizar, maximizar y cerrar: del alto de la barra y pegados al borde, como los de Windows.
+fn bar_button(ui: &mut Ui, c: char, help: &str, over: Color32) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(46., BAR), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, help));
+    if resp.hovered() || resp.has_focus() {
+        ui.painter().rect_filled(r, 0, over);
+    }
+    ui.painter().text(r.center(), Align2::CENTER_CENTER, c, FontId::new(10., FontFamily::Name("icons".into())), Color32::from_gray(225));
+    resp.on_hover_text(help).clicked()
+}
+
 /// El signo de pregunta que abre la ayuda de una página.
 pub fn help_button() -> egui::Button<'static> {
     egui::Button::new(icon('\u{E897}')).frame(false)
@@ -182,6 +201,7 @@ pub struct App {
     pub page_at: Option<Rect>,
     pub page_url: String,
     pub dialog_layer: Option<egui::LayerId>,
+    logo: Option<egui::TextureHandle>,
     kit_was_ready: bool,
 
     pub selected: Id,
@@ -238,6 +258,7 @@ pub fn run(sh: Arc<Shared>, rx: Receiver<Cmd>) {
         page_at: None,
         page_url: String::new(),
         dialog_layer: None,
+        logo: None,
         kit_was_ready: false,
         selected: 0,
         drag: None,
@@ -332,12 +353,22 @@ impl ApplicationHandler for App {
         }
         let attrs = Window::default_attributes().with_title("Rust Live").with_inner_size(winit::dpi::LogicalSize::new(1440., 860.));
         let attrs = attrs.with_active(!recovered()); // que no le saque el teclado al juego
+        // la barra de título la dibuja la app, y no se muestra hasta tener algo dibujado: si no, abre en blanco
+        let attrs = attrs.with_decorations(false).with_undecorated_shadow(true).with_corner_preference(CornerPreference::Round).with_visible(false);
+        let attrs = attrs.with_window_icon(app_icon()).with_taskbar_icon(app_icon());
         let gfx = el.create_window(attrs).map_err(|e| e.to_string()).and_then(|w| Gfx::new(Arc::new(w)).map_err(|e| e.to_string()));
         match gfx {
             Ok(g) => {
                 self.input = Some(egui_winit::State::new(self.ctx.clone(), egui::ViewportId::ROOT, &*g.main.window, None, None, None));
                 self.sh.window.store(hwnd(&g.main.window).0 as isize, Relaxed);
+                let window = g.main.window.clone();
+                tray::resizable(hwnd(&window));
                 self.gfx = Some(g);
+                if safe::catch(|| self.draw()).is_none() {
+                    self.fell();
+                }
+                window.set_visible(true);
+                self.sh.shown.store(true, Relaxed);
             }
             Err(e) => {
                 log(&format!("No se pudo abrir la ventana: {e}"));
@@ -371,8 +402,10 @@ impl ApplicationHandler for App {
             let _ = s.on_window_event(&g.main.window, &e);
         }
         match e {
-            WindowEvent::CloseRequested if self.sh.outputs.lock().any() || self.retry.is_some() || self.again.iter().any(Option::is_some) => self.dialog = Some(Dialog::Quit),
-            WindowEvent::CloseRequested => el.exit(),
+            // transmitiendo, cerrar no corta: queda al lado del reloj
+            WindowEvent::CloseRequested if self.streaming && self.sh.tray.load(Relaxed) => _ = unsafe { ShowWindow(hwnd(&g.main.window), SW_HIDE) },
+            WindowEvent::CloseRequested if self.streaming => g.main.window.set_minimized(true),
+            WindowEvent::CloseRequested => self.quit(),
             WindowEvent::Resized(s) if s.width > 0 => g.main.resized(),
             WindowEvent::Focused(f) => self.focused = f,
             WindowEvent::RedrawRequested => {
@@ -397,12 +430,13 @@ impl ApplicationHandler for App {
             self.next_draw = now + Duration::from_millis(if self.focused { 15 } else { 33 });
             if let Some(g) = &self.gfx
                 && !g.main.window.is_minimized().unwrap_or(false)
+                && win::is_visible(hwnd(&g.main.window))
             {
                 g.main.window.request_redraw();
             } else if let Some(g) = &self.gfx
                 && g.projector.is_some()
             {
-                self.safe_projector(el); // el proyector sigue aunque la ventana esté minimizada
+                self.safe_projector(el); // el proyector sigue aunque la ventana esté minimizada o escondida
             }
         }
         // también minimizada hay que atender atajos y pedidos
@@ -463,6 +497,7 @@ impl App {
     fn rebuild(&mut self, window: Arc<Window>) {
         self.gfx = None; // la cadena vieja tiene que soltar la ventana antes de hacer otra
         self.ctx = egui::Context::default();
+        self.logo = None;
         style(&self.ctx);
         self.input = Some(egui_winit::State::new(self.ctx.clone(), egui::ViewportId::ROOT, &*window, None, None, None));
         match Gfx::new(window) {
@@ -503,6 +538,7 @@ impl App {
                 }
                 Cmd::Error(e) => self.toast(e, true),
                 Cmd::Info(e) => self.toast(e, false),
+                Cmd::Quit => self.quit(),
                 Cmd::Import(b) => {
                     let busy = self.streaming || self.sh.outputs.lock().any();
                     match crate::obs::import(&b.0, &self.p, &b.1, busy) {
@@ -969,7 +1005,7 @@ impl App {
         let Some(g) = &mut self.gfx else { return };
         if let Some(n) = self.project_on.take() {
             let at = el.available_monitors().nth(n);
-            let attrs = Window::default_attributes().with_title("Proyector — Rust Live").with_fullscreen(Some(Fullscreen::Borderless(at)));
+            let attrs = Window::default_attributes().with_title("Proyector — Rust Live").with_window_icon(app_icon()).with_fullscreen(Some(Fullscreen::Borderless(at)));
             g.projector = el.create_window(attrs).ok().and_then(|w| Screen::new(&g.gpu, Arc::new(w)).ok());
         }
         let (Some(s), Some((_, srv, _))) = (&mut g.projector, &g.views[0]) else { return };
@@ -995,7 +1031,8 @@ impl App {
         }
 
         let flat = egui::Frame::new().fill(BACK).inner_margin(8);
-        Panel::top("arriba").show_separator_line(false).frame(flat).show(ui, |ui| self.top_bar(ui));
+        let bar = egui::Frame::new().fill(BACK).inner_margin(egui::Margin { left: 12, ..Default::default() });
+        Panel::top("arriba").show_separator_line(false).exact_size(BAR).frame(bar).show(ui, |ui| self.top_bar(ui));
         Panel::bottom("estado").show_separator_line(false).frame(flat.inner_margin(egui::Margin::symmetric(10, 4))).show(ui, |ui| self.status_bar(ui));
         let area = if self.tab == Tab::Screens {
             let r = ui.available_rect_before_wrap();
@@ -1039,8 +1076,25 @@ impl App {
     }
 
     fn top_bar(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.label(bold("Rust Live").size(16.));
+        let Some(window) = self.gfx.as_ref().map(|g| g.main.window.clone()) else { return };
+        let maximized = window.is_maximized();
+        // abajo de los botones: de acá se arrastra la ventana
+        let r = ui.interact(ui.max_rect(), ui.id().with("barra"), Sense::click_and_drag());
+        if r.double_clicked() {
+            window.set_maximized(!maximized);
+        } else if r.drag_started_by(egui::PointerButton::Primary) {
+            let _ = window.drag_window();
+        } else if let (true, Some(p)) = (r.secondary_clicked(), r.interact_pointer_pos()) {
+            window.show_window_menu(winit::dpi::LogicalPosition::new(p.x, p.y));
+        }
+        ui.horizontal_centered(|ui| {
+            let logo = self.logo.get_or_insert_with(|| {
+                let im = image::load_from_memory(include_bytes!("../assets/app.png")).unwrap_or_default().into_rgba8();
+                let im = egui::ColorImage::from_rgba_unmultiplied([im.width() as usize, im.height() as usize], &im);
+                ui.ctx().load_texture("logo", im, egui::TextureOptions::LINEAR)
+            });
+            ui.image((logo.id(), vec2(20., 20.)));
+            ui.label(bold("Rust Live").size(15.));
             ui.add_space(8.);
             ui.selectable_value(&mut self.tab, Tab::Studio, "Estudio");
             ui.selectable_value(&mut self.tab, Tab::Screens, "Pantallas").on_hover_text("Chat, alertas, marcos y metas para mostrar en tus escenas");
@@ -1056,6 +1110,19 @@ impl App {
                 self.step(false);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let gap = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, 0.);
+                if bar_button(ui, '\u{E8BB}', if self.streaming { "Cerrar (el vivo sigue, al lado del reloj)" } else { "Cerrar" }, RED) {
+                    let _ = unsafe { PostMessageW(Some(hwnd(&window)), WM_CLOSE, Default::default(), Default::default()) };
+                }
+                let (c, t) = if maximized { ('\u{E923}', "Restaurar") } else { ('\u{E922}', "Maximizar") };
+                if bar_button(ui, c, t, FIELD) {
+                    window.set_maximized(!maximized);
+                }
+                if bar_button(ui, '\u{E921}', "Minimizar", FIELD) {
+                    window.set_minimized(true);
+                }
+                ui.spacing_mut().item_spacing.x = gap;
+                ui.add_space(8.);
                 if ui.button("Ajustes").clicked() {
                     self.open_page("/config");
                 }
@@ -1087,6 +1154,18 @@ impl App {
                 let mut studio = self.p.studio;
                 if ui.toggle_value(&mut studio, "Modo estudio").on_hover_text("Preparar una escena sin que salga al aire").clicked() {
                     self.act(Action::ToggleStudio);
+                }
+                let delay = self.sh.kit.lock().delay().filter(|_| kit);
+                if let Some((n, text)) = delay {
+                    let c = [ACCENT, if self.streaming { GREEN } else { DIM }, YELLOW][n - 1];
+                    // en una ventana angosta no entra: el estado sigue estando en Controles
+                    if ui.available_width() > 230. {
+                        ui.add_space(4.);
+                        let text = RichText::new(format!("● {text}")).color(c.lerp_to_gamma(Color32::WHITE, 0.25));
+                        if ui.add(egui::Button::new(text).fill(c.gamma_multiply(0.16)).corner_radius(12)).on_hover_text("Ver el delay").clicked() {
+                            self.open_page("/delay");
+                        }
+                    }
                 }
             });
         });
@@ -1913,6 +1992,15 @@ impl App {
         });
         if let Some(a) = act {
             self.act(a);
+        }
+    }
+
+    /// Sale, o pregunta antes si hay algo que se cortaría.
+    fn quit(&mut self) {
+        if self.sh.outputs.lock().any() || self.retry.is_some() || self.again.iter().any(Option::is_some) {
+            self.dialog = Some(Dialog::Quit);
+        } else {
+            self.leave();
         }
     }
 

@@ -18,6 +18,15 @@ impl Kit {
     pub fn url(&self, page: &str) -> String {
         format!("http://127.0.0.1:{}{page}", self.panel_port)
     }
+    /// Cómo está el delay: qué ícono de la app lo muestra (assets/icono.py) y qué decir.
+    pub fn delay(&self) -> Option<(usize, String)> {
+        let n = |k: &str| self.state[k].as_f64().unwrap_or(0.);
+        Some(match self.state["mode"].as_str()? {
+            "filler" => (3, format!("Aplicando delay · faltan {:.0} s", n("filler_left"))),
+            "live" => (2, "Delay apagado".into()),
+            _ => (1, format!("Delay prendido · {:.0} s", n("delay"))),
+        })
+    }
     /// El núcleo está listo para recibir.
     pub fn ready(&self) -> bool {
         self.rtmp_port > 0
@@ -66,5 +75,19 @@ pub fn run(sh: &std::sync::Arc<Shared>) {
             scenes = now;
         }
         std::thread::sleep(Duration::from_millis(700));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn says_how_the_delay_is() {
+        let of = |state| Kit { state, ..Kit::default() }.delay();
+        assert_eq!(of(Value::Null), None);
+        assert_eq!(of(json!({ "mode": "live", "delay": 0 })), Some((2, "Delay apagado".into())));
+        assert_eq!(of(json!({ "mode": "filler", "filler_left": 12 })), Some((3, "Aplicando delay · faltan 12 s".into())));
+        assert_eq!(of(json!({ "mode": "delayed", "delay": 30.2 })), Some((1, "Delay prendido · 30 s".into())));
     }
 }
