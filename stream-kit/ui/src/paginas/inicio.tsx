@@ -1,11 +1,10 @@
 // Inicio: cómo están el delay y el bot, lo que falta para arrancar, la versión y el link para el celular.
 import * as React from 'react'
+import { Celular } from '@/components/celular'
 import { Encabezado, Seccion } from '@/components/pagina'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
-import { CopyButton } from '@/components/ui/copy-button'
-import { Input } from '@/components/ui/input'
 import { esLocal, usePoll } from '@/lib/api'
 import { type BotEstado, type Estado, useEstado } from '@/lib/estado'
 import { Enlace } from '@/lib/router'
@@ -99,17 +98,17 @@ function plataforma(nombre: string, valor?: string): Linea {
 function pasos(delay: Estado, config?: Config): Linea[] {
   const items: Linea[] = []
   if (!delay.ffmpeg)
-    items.push(['err', 'Falta instalar ffmpeg. En una terminal: winget install ffmpeg. Después cerrá y abrí Rust OBS.'])
+    items.push(['err', 'Falta instalar ffmpeg. En una terminal: winget install ffmpeg. Después cerrá y abrí Rust Live.'])
   if (config) {
     const c = config.config
     const cuentas = Object.values(config.cuentas)
-    if (!c.client_id && !c.kick_client_id) items.push(['err', 'Cargá las claves de tu app de Twitch o de Kick en Configuración.'])
-    else if (!cuentas.some((x) => x.conectada)) items.push(['medio', 'Conectá tus cuentas en Configuración.'])
+    if (!c.client_id && !c.kick_client_id) items.push(['err', 'Cargá las claves de tu app de Twitch o de Kick en Ajustes → Plataformas.'])
+    else if (!cuentas.some((x) => x.conectada)) items.push(['medio', 'Conectá tus cuentas en Ajustes → Plataformas.'])
   }
   if (!delay.destinations.length)
-    items.push(['medio', 'Poné tu clave de transmisión en Configuración, en la pestaña de cada plataforma (Transmisión).'])
+    items.push(['medio', 'Poné tu clave de transmisión en Ajustes → Plataformas, en la pestaña de cada plataforma (Transmisión).'])
   if (!delay.obs && !delay.destinations.some((d) => d.state === 'live'))
-    items.push(['', 'Ya podés salir al aire: tocá Transmitir en el estudio, con Ajustes → Transmisión en Stream Kit.'])
+    items.push(['', 'Ya podés salir al aire: tocá Transmitir en el estudio, con Ajustes → Transmisión en «Mis plataformas».'])
   return items
 }
 
@@ -121,11 +120,11 @@ export default function Pagina() {
   const aviso = caido
     ? 'El delay no contesta. Si se cayó, el guardián lo levanta en unos segundos y esta página se actualiza sola.'
     : info && !info.guardian
-      ? 'El guardián no está corriendo: si algo se cae, no se va a levantar solo. Cerrá y abrí Rust OBS.'
+      ? 'El guardián no está corriendo: si algo se cae, no se va a levantar solo. Cerrá y abrí Rust Live.'
       : ''
 
   const faltan = delay ? pasos(delay, config) : []
-  const verPasos = !(faltan.length === 0 || (faltan.length === 1 && faltan[0][0] === '')) // solo "transmití desde OBS": ya está todo listo
+  const verPasos = !(faltan.length === 0 || (faltan.length === 1 && faltan[0][0] === '')) // solo "transmití desde el estudio": ya está todo listo
 
   let delayPill: React.ReactNode = <Pill tono="">Conectando…</Pill>
   let delayLineas: Linea[] = []
@@ -145,7 +144,7 @@ export default function Pagina() {
       )[delay.mode]
       delayPill = <Pill tono={tono}>{texto}</Pill>
       delayLineas = [
-        [delay.obs ? 'on' : '', delay.obs ? 'OBS conectado' : 'Esperando a OBS'],
+        [delay.obs ? 'on' : '', delay.obs ? 'Estudio transmitiendo' : 'Esperando al estudio'],
         ...delay.destinations
           .filter((d) => d.enabled)
           .map(
@@ -188,11 +187,11 @@ export default function Pagina() {
   return (
     <div className="space-y-4">
       <Encabezado
-        titulo="Stream Kit"
+        titulo="Rust Live"
         ayuda={
           <ol className="list-decimal space-y-2 pl-5">
             <li>
-              <b>Delay</b>: OBS transmite a esta app y la app a Twitch, Kick, YouTube o las que agregues. Con un botón le ponés delay al stream, sin
+              <b>Delay</b>: el stream sale a Twitch, Kick, YouTube o las que agregues. Con un botón le ponés delay al stream, sin
               cortarlo.
             </li>
             <li>
@@ -200,7 +199,7 @@ export default function Pagina() {
               vez.
             </li>
             <li>
-              <b>Chat</b>: los dos chats juntos, con campanita y moderación con click derecho. Sirve como panel de OBS.
+              <b>Chat</b>: los dos chats juntos, con campanita y moderación con click derecho.
             </li>
             <li>
               <b>Título y categoría</b>: los cambiás una vez y se cambian en las dos plataformas.
@@ -238,7 +237,7 @@ export default function Pagina() {
         />
         <Servicio
           href="/pantallas"
-          titulo="Pantallas para OBS"
+          titulo="Pantallas"
           items={[
             ['', 'Chat, alertas, marcos, metas y más en un lienzo'],
             ['', 'Un link por pantalla para una fuente de navegador'],
@@ -250,19 +249,7 @@ export default function Pagina() {
         <Servicio href="/config" titulo="Configuración" items={[['', 'Claves de Twitch y Kick, y las cuentas conectadas']]} ir="Configurar" />
       </section>
 
-      {delay?.phone && (
-        <Seccion
-          titulo="Desde el celular"
-          descripcion="Con el celular en el mismo Wi-Fi, abrí este link (mandátelo por WhatsApp, por ejemplo). Lleva una clave: no lo compartas."
-        >
-          <div className="flex gap-2">
-            <Input readOnly value={delay.phone} aria-label="Link para el celular" />
-            <CopyButton value={delay.phone} variant="outline">
-              Copiar
-            </CopyButton>
-          </div>
-        </Seccion>
-      )}
+      <Celular />
     </div>
   )
 }

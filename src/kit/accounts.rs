@@ -192,7 +192,7 @@ fn kick(a: &'static Account, c: Value) -> Res<Value> {
                     if field("state=").as_ref() == Some(&state) {
                         *got.lock() = Some(field("code=").unwrap_or_default()); // cualquier otra visita a este puerto se ignora
                     }
-                    Reply::text(200, "Listo. Volvé a Stream Kit: ya podés cerrar esta pestaña")
+                    Reply::text(200, "Listo. Volvé a Rust Live: ya podés cerrar esta pestaña")
                 });
             });
         }

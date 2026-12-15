@@ -1,6 +1,6 @@
 //! Las ventanitas: propiedades, filtros, transformación, audio avanzado, transición y ajustes.
 use crate::model::*;
-use crate::ui::{ACCENT, App, Capture, DIM, RED, icon_button};
+use crate::ui::{ACCENT, App, Capture, Tab, DIM, RED, icon_button};
 use crate::{audio, kit, obsws, text, video, win};
 use egui::{Color32, DragValue, Grid, RichText, ScrollArea, Slider, Ui};
 use std::path::PathBuf;
@@ -13,6 +13,21 @@ pub enum Target {
     Scene(Id),
 }
 
+/// Las secciones de Ajustes. Las que traen dirección son páginas del panel.
+const SECTIONS: [(&str, &str); 11] = [
+    ("Plataformas", "/config"),
+    ("Transmisión", ""),
+    ("Bitrate", "/config#prioridades"),
+    ("Delay", "/delay"),
+    ("Bot", "/bot"),
+    ("Grabación", ""),
+    ("Video", ""),
+    ("Atajos", ""),
+    ("Stream Deck y celular", "/config#botonera"),
+    ("Consumo", "/metricas"),
+    ("General", ""),
+];
+
 pub enum Dialog {
     Source(Id),
     /// De quién, y el filtro elegido.
@@ -22,7 +37,10 @@ pub enum Dialog {
     Audio,
     /// De todas, o la propia de una escena.
     Transition(Option<Id>),
-    Settings(usize),
+    /// El nombre de la sección.
+    Settings(&'static str),
+    /// Título y categoría del canal.
+    Channel,
     Rename(Target, String),
     Quit,
 }
@@ -41,6 +59,22 @@ pub struct Lists {
 }
 
 impl App {
+    /// Abre el lugar donde está una página del panel: su sección de Ajustes, su ventanita o su pestaña.
+    pub fn open_page(&mut self, url: &str) {
+        let path = url.split('#').next().unwrap_or(url);
+        let section = SECTIONS.iter().find(|s| s.1 == url).or_else(|| SECTIONS.iter().find(|s| s.1 == path));
+        match path {
+            "/pantallas" => return (self.tab, self.dialog) = (Tab::Screens, None),
+            "/chat" => return self.chat = true,
+            "/canal" => self.open(Dialog::Channel),
+            _ => {
+                let Some(s) = section else { return };
+                self.open(Dialog::Settings(s.0));
+            }
+        }
+        self.page_url = url.into();
+    }
+
     pub fn open(&mut self, d: Dialog) {
         self.dialog = Some(d);
         let lists = self.lists.clone();
@@ -73,30 +107,36 @@ impl App {
             Dialog::Transition(None) => Some("Transición entre escenas".into()),
             Dialog::Transition(Some(id)) => name(&Target::Scene(*id)).map(|n| format!("Transición al entrar a {n}")),
             Dialog::Settings(_) => Some("Ajustes".into()),
+            Dialog::Channel => Some("Título y categoría".into()),
             Dialog::Rename(t, _) => name(t).map(|_| "Renombrar".into()),
             Dialog::Quit => Some("¿Cortar y salir?".into()),
         };
         let Some(title) = title else { return }; // lo borraron mientras estaba abierto
         let width: f32 = match d {
-            Dialog::Audio => 860.,
-            Dialog::Filters(..) | Dialog::Settings(_) => 620.,
+            Dialog::Settings(_) => 980.,
+            Dialog::Audio | Dialog::Channel => 860.,
+            Dialog::Filters(..) => 620.,
             Dialog::Rename(..) | Dialog::Quit => 300.,
             _ => 440.,
         };
+        // adentro llevan una página, que tiene su propio desplazamiento
+        let tall = matches!(d, Dialog::Settings(_) | Dialog::Channel);
+        let height = if width < 400. { 90. } else if tall { (area.height() - 120.).min(700.) } else { 400. };
         let (mut open, mut done) = (true, false);
-        egui::Window::new(title)
+        let shown = egui::Window::new(title)
             .id(egui::Id::new("dialogo").with(std::mem::discriminant(&d)))
             .collapsible(false)
             .default_width(width)
-            .default_height(if width < 400. { 90. } else { 400. })
-            .default_pos(area.center() - egui::vec2(width / 2., 260.))
+            .default_height(height)
+            .default_pos(area.center() - egui::vec2(width / 2., if tall { height / 2. + 20. } else { 260. }))
             .constrain_to(area)
-            .vscroll(true)
+            .vscroll(!tall)
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.set_min_width(width.min(area.width() - 40.));
                 done = self.dialog_body(ui, &mut d);
             });
+        self.dialog_layer = shown.map(|r| r.response.layer_id);
         let escape = !ctx.egui_wants_keyboard_input() && self.capture.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape));
         if !open || done || escape {
             self.capture = None;
@@ -136,6 +176,7 @@ impl App {
                 }
             }
             Dialog::Settings(tab) => self.settings(ui, tab),
+            Dialog::Channel => self.page(ui),
             Dialog::Rename(t, text) => {
                 let r = ui.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY));
                 if ui.memory(|m| m.focused().is_none()) && !r.lost_focus() {
@@ -226,25 +267,46 @@ impl App {
         form(ui, "monitoreo", |ui| pick(ui, "Escuchar el monitoreo en", &mut self.p.settings.monitor_device, &names(&lists.outputs), "Predeterminado"));
     }
 
-    fn settings(&mut self, ui: &mut Ui, tab: &mut usize) {
-        ui.horizontal(|ui| {
-            for (i, t) in ["Transmisión", "Grabación", "Video", "Atajos", "Stream Kit"].iter().enumerate() {
-                ui.selectable_value(tab, i, *t);
-            }
+    /// La página de `self.page_url`, en lo que queda de la ventanita.
+    fn page(&mut self, ui: &mut Ui) {
+        let r = ui.available_rect_before_wrap();
+        ui.allocate_rect(r, egui::Sense::hover());
+        self.kit_page(ui, r);
+        self.page_at = Some(r);
+    }
+
+    fn settings(&mut self, ui: &mut Ui, tab: &mut &'static str) {
+        egui::Panel::left("secciones").resizable(false).default_size(172.).frame(egui::Frame::new().inner_margin(egui::Margin { right: 10, ..Default::default() })).show(ui, |ui| {
+            ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+                for (name, url) in SECTIONS {
+                    if ui.add(egui::Button::selectable(*tab == name, name).min_size(egui::vec2(0., 28.))).clicked() {
+                        (*tab, self.page_url) = (name, url.into());
+                        self.capture = None;
+                    }
+                }
+            });
         });
-        ui.separator();
+        egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(egui::Margin { left: 10, ..Default::default() })).show(ui, |ui| {
+            if SECTIONS.iter().any(|s| s.0 == *tab && !s.1.is_empty()) {
+                return self.page(ui);
+            }
+            ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.section(ui, tab));
+        });
+    }
+
+    fn section(&mut self, ui: &mut Ui, tab: &str) {
         let busy = self.sh.outputs.lock().any();
         let s = &mut self.p.settings;
         match tab {
-            0 => {
+            "Transmisión" => {
                 if busy {
                     ui.colored_label(DIM, "Los cambios valen desde la próxima transmisión.");
                 }
                 form(ui, "transmision", |ui| {
                     ui.label("Mandar a");
                     ui.vertical(|ui| {
-                        ui.radio_value(&mut s.stream.via_kit, true, "Stream Kit (varias plataformas y delay)");
-                        ui.radio_value(&mut s.stream.via_kit, false, "Un servidor directo");
+                        ui.radio_value(&mut s.stream.via_kit, true, "Mis plataformas (varias a la vez y con delay)");
+                        ui.radio_value(&mut s.stream.via_kit, false, "Un servidor directo (sin delay)");
                     });
                     ui.end_row();
                     if !s.stream.via_kit {
@@ -268,7 +330,7 @@ impl App {
                     ui.end_row();
                 });
             }
-            1 => form(ui, "grabacion", |ui| {
+            "Grabación" => form(ui, "grabacion", |ui| {
                 ui.label("Carpeta");
                 ui.horizontal(|ui| {
                     let mut dir = s.record.dir.display().to_string();
@@ -288,7 +350,7 @@ impl App {
                 ui.end_row();
                 drag(ui, "Repetición: los últimos", &mut s.replay_seconds, 5..=600, " s");
             }),
-            2 => {
+            "Video" => {
                 if busy {
                     ui.colored_label(DIM, "Para cambiar esto, primero cortá la transmisión, la grabación y la repetición.");
                 }
@@ -308,23 +370,23 @@ impl App {
                     });
                 });
             }
-            3 => self.hotkey_list(ui),
+            "Atajos" => self.hotkey_list(ui),
             _ => {
                 form(ui, "kit", |ui| {
-                    check(ui, "Abrir Stream Kit junto con Rust OBS", &mut s.kit.enabled);
+                    check(ui, "Plataformas, delay, bot y chat", &mut s.kit.enabled);
                     path_row(ui, "Carpeta de datos", &mut s.kit.data, Picker::Folder);
                 });
                 ui.colored_label(
                     DIM,
-                    "Carpeta vacía: una propia. Los cambios de acá valen al volver a abrir Rust OBS.",
+                    "Sin eso queda solo el estudio, transmitiendo directo a un servidor. Carpeta vacía: una propia. Los cambios de acá valen al volver a abrir Rust Live.",
                 );
-                if ui.button("Traer los datos de otro Stream Kit…").on_hover_text("Copia sus cuentas, plataformas, pantallas y videos acá. Elegí su carpeta «datos».").clicked() {
+                if ui.button("Traer los datos de Stream Kit…").on_hover_text("Copia sus cuentas, plataformas, pantallas y videos acá. Elegí su carpeta «datos».").clicked() {
                     let sh = self.sh.clone();
                     std::thread::spawn(move || {
                         let Some(dir) = rfd::FileDialog::new().set_title("Carpeta «datos» de Stream Kit").pick_folder() else { return };
                         let r = kit::call("nucleo", "POST", "/nucleo/importar", &serde_json::json!({ "carpeta": dir }));
                         sh.send(match r {
-                            Ok(_) => crate::Cmd::Info("Datos traídos. Cerrá el otro Stream Kit: con la misma cuenta de Kick en los dos, uno desconecta al otro.".into()),
+                            Ok(_) => crate::Cmd::Info("Datos traídos. Cerrá Stream Kit: con la misma cuenta de Kick en los dos, uno desconecta al otro.".into()),
                             Err(e) => crate::Cmd::Error(format!("No se pudieron traer los datos: {e}")),
                         });
                     });

@@ -10,7 +10,7 @@ export interface Destino {
   enabled: boolean
   state: 'live' | 'idle' | 'error' | 'off'
   error: string
-  bitrate?: number // kbps propios (se recomprime); 0 o ausente: lo mismo que manda OBS
+  bitrate?: number // kbps propios (se recomprime); 0 o ausente: lo mismo que manda el estudio
   kbps?: number
   atraso?: number
   descartes?: number

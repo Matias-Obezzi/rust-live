@@ -20,7 +20,7 @@ function Bitrate({ d, refrescar }: { d: Destino; refrescar: () => void }) {
   const usar = async (kbps: number) => {
     try {
       await post('/api/destinations/bitrate', { id: d.id, bitrate: kbps })
-      toast.success(kbps ? `${d.name}: ${numero(kbps)} kbps` : `${d.name}: lo mismo que manda OBS`)
+      toast.success(kbps ? `${d.name}: ${numero(kbps)} kbps` : `${d.name}: lo mismo que manda el estudio`)
       refrescar()
     } catch (e) {
       toast.error((e as Error).message)
@@ -37,7 +37,7 @@ function Bitrate({ d, refrescar }: { d: Destino; refrescar: () => void }) {
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="obs">Igual que OBS</SelectItem>
+            <SelectItem value="obs">Igual que el estudio</SelectItem>
             <SelectItem value="propio">Propio (recomprime)</SelectItem>
           </SelectContent>
         </Select>
@@ -183,13 +183,13 @@ function PruebaSubida({ s, refrescar }: { s: Estado; refrescar: () => void }) {
             {p.tope ? (
               <p>
                 Tu conexión no es el límite. Con {p.plataformas ?? 1} plataforma(s) activa(s), usá hasta <b>{numero(p.recomendado ?? 0)} kbps</b> en
-                OBS (Ajustes → Salida → Bitrate de video).
+                Ajustes → Transmisión → Bitrate de video.
               </p>
             ) : (
               <>
                 <p>
-                  Cada plataforma va por su propia conexión y ninguna va a pasar de eso: usá hasta <b>{numero(p.recomendado ?? 0)} kbps</b> en OBS
-                  (Ajustes → Salida → Bitrate de video).
+                  Cada plataforma va por su propia conexión y ninguna va a pasar de eso: usá hasta <b>{numero(p.recomendado ?? 0)} kbps</b> en
+                  Ajustes → Transmisión → Bitrate de video.
                 </p>
                 <p>
                   Un speedtest da más porque usa muchas conexiones a la vez a un servidor cercano. Si da mucho más que esto, en el camino a Twitch se
@@ -221,7 +221,7 @@ export function Prioridades() {
           <p className="text-sm text-muted-foreground">Sirve con dos plataformas o más: agregá otra en Plataformas.</p>
         )}
       </Seccion>
-      <Seccion titulo="Bitrate de cada plataforma" descripcion="Igual que OBS, o uno propio: esa plataforma se recomprime con la placa de video.">
+      <Seccion titulo="Bitrate de cada plataforma" descripcion="Igual que el estudio, o uno propio: esa plataforma se recomprime con la placa de video.">
         <div className="space-y-4">
           {s.destinations.length ? (
             <ul className="divide-y">

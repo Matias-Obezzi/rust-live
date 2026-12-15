@@ -1,5 +1,6 @@
 // Navegación sin recargar: el servidor devuelve la misma página para cada ruta del panel.
 import * as React from 'react'
+import { ventana } from '@/lib/api'
 
 const escuchas = new Set<() => void>()
 function avisar() {
@@ -9,6 +10,7 @@ window.addEventListener('popstate', avisar)
 
 export function navegar(a: string) {
   if (a === location.pathname + location.search) return
+  if (ventana) return ventana.postMessage(a)
   history.pushState(null, '', a)
   window.scrollTo(0, 0)
   avisar()

@@ -134,7 +134,7 @@ function FilaDestino({ d, principal, refrescar }: { d: Destino; principal: boole
         ]
       : d.state === 'error'
         ? [`Error: ${d.error}`, 'mal']
-        : ['Esperando señal de OBS', 'apagado']
+        : ['Esperando señal del estudio', 'apagado']
   const salto = !!d.ultimo_descarte && Date.now() / 1000 - d.ultimo_descarte < 120
   return (
     <li className="space-y-3 py-3 first:pt-0 last:pb-0">
@@ -170,13 +170,13 @@ function FilaDestino({ d, principal, refrescar }: { d: Destino; principal: boole
           {salto
             ? `Saltó ${d.ultimo_descarte ? hace(d.ultimo_descarte) : ''}: la subida no da abasto.`
             : `${numero(d.atraso ?? 0, 1)} s atrasada: la subida no da abasto.`}{' '}
-          Bajale el bitrate a esta plataforma o a OBS.
+          Bajale el bitrate a esta plataforma o al estudio.
         </p>
       )}
       <div className="flex flex-wrap items-center justify-end gap-1 pl-12">
         <Button asChild variant="ghost" size="sm" className="text-muted-foreground">
           <Enlace href="/config#prioridades" aria-label={`Bitrate de ${d.name}`}>
-            <GaugeIcon /> {d.bajado ? `${numero(d.bajado)} kbps (bajada)` : d.bitrate ? `${numero(d.bitrate)} kbps` : 'Bitrate de OBS'}
+            <GaugeIcon /> {d.bajado ? `${numero(d.bajado)} kbps (bajada)` : d.bitrate ? `${numero(d.bitrate)} kbps` : 'Bitrate del estudio'}
           </Enlace>
         </Button>
         <Button asChild variant="ghost" size="sm" className="text-muted-foreground">
@@ -399,24 +399,24 @@ export default function Delay() {
           <>
             <ol className="list-decimal space-y-1.5 pl-5">
               <li>
-                En el estudio, dejá <b>Ajustes → Transmisión</b> en Stream Kit: al tocar Transmitir, el stream pasa por esta app.
+                En el estudio, dejá <b>Ajustes → Transmisión</b> en «Mis plataformas»: al tocar Transmitir, el stream sale a todas.
               </li>
               <li>
                 Poné tu clave de transmisión en{' '}
                 <Enlace href="/config" className="underline">
-                  Configuración
+                  Ajustes → Plataformas
                 </Enlace>
                 , en la pestaña de cada plataforma (Twitch, Kick, YouTube, Facebook, TikTok, Instagram, X u otras). Abajo, en <b>Plataformas</b>, se
-                ve cómo está cada una. OBS manda una vez a esta app y la app transmite a todas.
+                ve cómo está cada una.
               </li>
               <li>
-                Transmitís desde OBS como siempre. Cuando quieras delay, tocá <b>Activar delay</b> (o <code>Ctrl+Shift+F9</code>): mientras junta los
+                Cuando quieras delay, tocá <b>Activar delay</b> (o <code>Ctrl+Shift+F9</code>): mientras junta los
                 segundos, sale el video o el texto que elijas abajo. <b>Volver a vivo</b> (<code>Ctrl+Shift+F10</code>) lo saca.
               </li>
               <li>
                 Si tu subida no da para todas las plataformas al mismo bitrate, en{' '}
                 <Enlace href="/config#prioridades" className="underline">
-                  Configuración → Prioridades
+                  Ajustes → Bitrate
                 </Enlace>{' '}
                 le das a alguna un <b>bitrate propio</b>, elegís una <b>plataforma principal</b> que la app cuida sola y probás la subida.
               </li>
@@ -435,7 +435,7 @@ export default function Delay() {
             {preview && (
               <div className="grid grid-cols-2 gap-2 sm:gap-3">
                 <Cuadro cual="out" titulo="En el stream" sub="lo que ve tu audiencia" activo={preview} />
-                <Cuadro cual="in" titulo="OBS" sub="lo que manda ahora" activo={preview} />
+                <Cuadro cual="in" titulo="El estudio" sub="lo que manda ahora" activo={preview} />
               </div>
             )}
             <div className="grid grid-cols-2 gap-3">
@@ -447,7 +447,7 @@ export default function Delay() {
                   puedeActivar && 'bg-aviso text-aviso-foreground shadow-[0_0_24px_-6px] shadow-aviso hover:bg-aviso/90',
                 )}
                 disabled={!puedeActivar}
-                title={s && !s.obs ? 'Se activa cuando OBS está transmitiendo' : 'Ctrl+Shift+F9'}
+                title={s && !s.obs ? 'Se activa cuando el estudio está transmitiendo' : 'Ctrl+Shift+F9'}
                 onClick={() => accion('/api/delay')}
               >
                 <TimerIcon /> Activar delay
@@ -467,7 +467,7 @@ export default function Delay() {
               </Button>
             </div>
             {s && !s.obs && s.mode === 'live' && (
-              <p className="text-center text-xs text-muted-foreground">El delay se activa cuando OBS está transmitiendo a Stream Kit.</p>
+              <p className="text-center text-xs text-muted-foreground">El delay se activa cuando estás transmitiendo.</p>
             )}
           </Card>
 
@@ -484,7 +484,7 @@ export default function Delay() {
                   <p className="text-sm text-muted-foreground">
                     Todavía no hay ninguna. Poné tu clave de transmisión en{' '}
                     <Enlace href="/config" className="underline">
-                      Configuración
+                      Ajustes → Plataformas
                     </Enlace>
                     , en la pestaña de cada plataforma.
                   </p>

@@ -51,7 +51,7 @@ interface Escenas {
 function SegunEscena({ presets }: { presets: Preset[] }) {
   const { datos, refrescar } = usePoll<Escenas>('/api/canal/escenas', 5000)
   const [error, setError] = React.useState('')
-  if (!datos) return <p className="text-sm text-muted-foreground">Buscando OBS…</p>
+  if (!datos) return <p className="text-sm text-muted-foreground">Buscando el estudio…</p>
 
   async function elegir(escena: string, preset: string) {
     setError('')
@@ -73,8 +73,8 @@ function SegunEscena({ presets }: { presets: Preset[] }) {
         <Linea tono={datos.estado === 'conectado' ? 'on' : 'medio'}>
           {datos.estado === 'conectado'
             ? datos.en_vivo
-              ? 'Conectado a OBS, en vivo: al quedarte 5 segundos en una escena se pone su preset.'
-              : 'Conectado a OBS. Se aplica solo mientras transmitís.'
+              ? 'En vivo: al quedarte 5 segundos en una escena se pone su preset.'
+              : 'Se aplica solo mientras transmitís.'
             : 'Esperando al estudio: si está cerrado, abrilo y se conecta solo.'}
         </Linea>
         {u && (
@@ -90,7 +90,7 @@ function SegunEscena({ presets }: { presets: Preset[] }) {
               {presets.map((p) => (
                 <li key={p.nombre} className="grid gap-1.5">
                   <p className="text-sm font-medium">{p.nombre}</p>
-                  <div role="group" aria-label={`Escenas de OBS con el preset ${p.nombre}`} className="flex flex-wrap gap-1.5">
+                  <div role="group" aria-label={`Escenas con el preset ${p.nombre}`} className="flex flex-wrap gap-1.5">
                     {datos.escenas.map((e) => {
                       const puesta = datos.reglas[e] === p.nombre
                       return (
@@ -317,7 +317,7 @@ export default function Pagina() {
             <li>
               Conectá tu cuenta de Twitch y la de Kick en{' '}
               <Enlace href="/config" className="text-foreground underline underline-offset-2">
-                Configuración
+                Ajustes → Plataformas
               </Enlace>
               . Son las tuyas, no las del bot: Twitch y Kick no dejan que un moderador cambie el título.
             </li>
@@ -329,7 +329,7 @@ export default function Pagina() {
               Si repetís el mismo título y la misma categoría, guardalos como <b>preset</b>: con un toque se cargan en el formulario.
             </li>
             <li>
-              En <b>Según la escena de OBS</b>, marcá en qué escenas va cada preset: uno puede ir en varias, y las que no marques (pausa, final) no
+              En <b>Según la escena</b>, marcá en qué escenas va cada preset: uno puede ir en varias, y las que no marques (pausa, final) no
               cambian nada. Mientras transmitís, al pasar a esa escena y quedarte 5 segundos, se pone su preset en Twitch y Kick solo. Pasar de largo
               por una escena no cambia nada, y una escena sin preset deja lo que estaba.
             </li>
@@ -389,7 +389,7 @@ export default function Pagina() {
             )}
           </Seccion>
 
-          <Seccion titulo="Según la escena de OBS">
+          <Seccion titulo="Según la escena">
             <SegunEscena presets={presets} />
           </Seccion>
         </div>

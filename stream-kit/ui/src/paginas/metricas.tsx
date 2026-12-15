@@ -1,4 +1,4 @@
-// Consumo: CPU, memoria y red de cada parte de Stream Kit, y la red de los últimos 30 minutos (bitrate, atraso,
+// Consumo: CPU, memoria y red de cada parte de Rust Live, y la red de los últimos 30 minutos (bitrate, atraso,
 // pérdida y saltos) para ver cuándo empezó un problema.
 import * as React from 'react'
 import { Encabezado, Seccion } from '@/components/pagina'
@@ -64,13 +64,13 @@ function Red() {
   const vacio = <p className="py-8 text-center text-sm text-muted-foreground">Sin stream en los últimos 30 minutos.</p>
   return (
     <>
-      <Seccion titulo="Bitrate" descripcion="Lo que entra de OBS y lo que sale a cada plataforma, cada 10 s. Si una plataforma queda abajo de OBS, la subida no le da.">
+      <Seccion titulo="Bitrate" descripcion="Lo que entra del estudio y lo que sale a cada plataforma, cada 10 s. Si una plataforma queda abajo del estudio, la subida no le da.">
         <LineChart
             animate={false}
           data={filas}
           x="t"
           height={220}
-          series={[{ key: 'OBS', label: 'OBS', color: 'var(--chart-1)' }, ...ids.map((id) => ({ key: id, label: h.destinos[id], color: color(id) }))]}
+          series={[{ key: 'OBS', label: 'Estudio', color: 'var(--chart-1)' }, ...ids.map((id) => ({ key: id, label: h.destinos[id], color: color(id) }))]}
           yFormat={(v) => `${numero(v, 1)} Mb/s`}
           xFormat={eje}
           locale="es-AR"
@@ -142,11 +142,11 @@ export default function Consumo() {
                 <b>Memoria</b> es la RAM que usa cada parte ahora.
               </li>
               <li>
-                <b>Red</b> es lo que entra de OBS y lo que sale a cada plataforma. Tiene que parecerse al bitrate de OBS; si una
+                <b>Red</b> es lo que entra del estudio y lo que sale a cada plataforma. Tiene que parecerse al bitrate del estudio; si una
                 plataforma manda mucho menos, tu conexión no da abasto.
               </li>
               <li>
-                Los ffmpeg aparecen solo mientras trabajan: la recepción y los envíos con OBS transmitiendo, y las vistas previas con
+                Los ffmpeg aparecen solo mientras trabajan: la recepción y los envíos con el estudio transmitiendo, y las vistas previas con
                 el panel de Delay abierto.
               </li>
               <li>
@@ -184,7 +184,7 @@ export default function Consumo() {
             {d && (
               <TableFooter>
                 <TableRow>
-                  <TableHead scope="row">Todo Stream Kit</TableHead>
+                  <TableHead scope="row">Todo Rust Live</TableHead>
                   <TableCell className="text-right tabular-nums">{cpu(d.total.cpu)}</TableCell>
                   <TableCell className="text-right tabular-nums">{mb(d.total.ram)}</TableCell>
                   <TableCell />

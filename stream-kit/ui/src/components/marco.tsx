@@ -17,7 +17,7 @@ import {
 import { PAGINAS } from '@/rutas'
 import { Enlace, useRuta } from '@/lib/router'
 import { cn } from '@/lib/utils'
-import { esLocal, usePoll } from '@/lib/api'
+import { esLocal, usePoll, ventana } from '@/lib/api'
 
 const visibles = PAGINAS.filter((p) => !p.soloLocal || esLocal)
 
@@ -55,7 +55,7 @@ function Version() {
   if (!datos) return null
   return (
     <Enlace href="/" className="block px-2 text-xs text-muted-foreground hover:text-foreground">
-      Rust OBS {datos.actual}
+      Rust Live {datos.actual}
     </Enlace>
   )
 }
@@ -66,13 +66,24 @@ const menuAbierto = !document.cookie.split('; ').includes(MENU + '=false')
 
 export function Marco({ children }: { children: React.ReactNode }) {
   const ruta = useRuta()
+  if (ventana)
+    return (
+      <div className="p-3">
+        {ruta === '/chat' && (
+          <div role="status" className="mb-2 flex h-6 items-center gap-2 overflow-x-auto [scrollbar-width:none]">
+            <BarraEstado />
+          </div>
+        )}
+        {children}
+      </div>
+    )
   return (
     <SidebarProvider collapsible="click" defaultOpen={menuAbierto} breakpoint="md" width={208} keyboardShortcut={false} cookieName={MENU}>
       <div className="flex min-h-svh">
         <Sidebar label="Páginas" className="max-md:hidden">
           <SidebarHeader className="justify-between">
             <Enlace href="/" className="truncate px-2 py-1 text-base font-semibold group-data-[state=collapsed]/sidebar:hidden">
-              Stream Kit
+              Rust Live
             </Enlace>
             <SidebarTrigger title="Achicar o agrandar el menú" />
           </SidebarHeader>

@@ -4,13 +4,14 @@ import * as React from 'react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Dialog, DialogBody, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
+import { ventana } from '@/lib/api'
 import { cn } from '@/lib/utils'
 
 /** Título de la página, acciones a la derecha y un botón "Cómo se usa" que abre el tutorial de la pantalla. */
 export function Encabezado({ titulo, acciones, ayuda }: { titulo: React.ReactNode; acciones?: React.ReactNode; ayuda?: React.ReactNode }) {
   return (
-    <header className="mb-5 flex flex-wrap items-center gap-3">
-      <h1 className="text-xl font-bold tracking-tight md:text-2xl">{titulo}</h1>
+    <header className={cn('flex flex-wrap items-center gap-3', ventana ? 'mb-3 min-h-8' : 'mb-5')}>
+      <h1 className={cn('text-xl font-bold tracking-tight md:text-2xl', ventana && 'sr-only')}>{titulo}</h1>
       {ayuda && (
         <Dialog>
           <DialogTrigger asChild>

@@ -19,15 +19,15 @@
       "Tooltip": "Activa o saca el delay del stream"
     }
   ],
-  "Name": "Stream Kit",
+  "Name": "Rust Live",
   "Version": "1.0.0",
   "APIVersion": "1.0",
   "SDKVersion": 1,
-  "Author": "Stream Kit",
-  "Description": "Botón de delay de Stream Kit: verde con los segundos de delay, rojo cuando no hay delay.",
+  "Author": "Rust Live",
+  "Description": "Botón de delay de Rust Live: verde con los segundos de delay, rojo cuando no hay delay.",
   "Icon": "images/icon",
   "CategoryIcon": "images/icon",
-  "Category": "Stream Kit",
+  "Category": "Rust Live",
   "CodePath": "index.html",
   "OS": [
     {

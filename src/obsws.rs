@@ -290,7 +290,7 @@ fn request(sh: &Shared, kind: &str, d: &Value) -> Result<Value, (u32, String)> {
     };
     match kind {
         "GetVersion" => Ok(json!({
-            "obsVersion": "31.0.0", "obsWebSocketVersion": "5.5.0", "rpcVersion": 1, "platform": "windows", "platformDescription": "Rust OBS",
+            "obsVersion": "31.0.0", "obsWebSocketVersion": "5.5.0", "rpcVersion": 1, "platform": "windows", "platformDescription": "Rust Live",
             "supportedImageFormats": ["png"], "availableRequests": REQUESTS,
         })),
         "GetStats" => {

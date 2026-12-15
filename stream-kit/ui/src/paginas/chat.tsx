@@ -27,7 +27,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { toast } from '@/components/ui/toast'
-import { ApiError, cargarScript, get, post } from '@/lib/api'
+import { ApiError, cargarScript, get, post, ventana } from '@/lib/api'
 import { useEstado } from '@/lib/estado'
 import { numero } from '@/lib/formato'
 import { cn } from '@/lib/utils'
@@ -49,7 +49,7 @@ interface Evento {
   cantidad?: number
   accion?: string
   minutos?: number
-  por?: string // quién borró o baneó: un moderador, "el bot" o "Stream Kit"; vacío si la plataforma no lo dice
+  por?: string // quién borró o baneó: un moderador, "el bot" o "Rust Live"; vacío si la plataforma no lo dice
 }
 
 interface Linea {
@@ -276,7 +276,7 @@ export default function Pagina() {
         if (nuevos) d.eventos.forEach((e) => suena(e) && sonar(e))
         desde = d.ultimo
       } catch {
-        /* sin respuesta: la barra de arriba avisa que Stream Kit no contesta */
+        /* sin respuesta: la barra de arriba avisa que Rust Live no contesta */
       }
       if (vivo) siguiente = window.setTimeout(traer, 1000)
     }
@@ -372,7 +372,7 @@ export default function Pagina() {
 
   return (
     // alto de la pantalla menos la barra de arriba, el menú de abajo (en angosto) y los márgenes del marco
-    <div className="flex h-[calc(100dvh-8.5rem)] flex-col gap-3 md:h-[calc(100dvh-5.5rem)]">
+    <div className={cn('flex flex-col gap-3', ventana ? 'h-[calc(100dvh-3.5rem)]' : 'h-[calc(100dvh-8.5rem)] md:h-[calc(100dvh-5.5rem)]')}>
       <Encabezado
         titulo="Chat"
         acciones={
@@ -415,8 +415,8 @@ export default function Pagina() {
               que ser moderador.
             </li>
             <li>
-              Lo que se borra o se banea queda tachado, con quién fue: un moderador por su nombre, <b>el bot</b> (lo automático) o <b>Stream Kit</b>{' '}
-              (desde acá). En Twitch, para ver el nombre del moderador, el bot necesita el login de nuevo en Configuración. Kick no dice qué moderador
+              Lo que se borra o se banea queda tachado, con quién fue: un moderador por su nombre, <b>el bot</b> (lo automático) o <b>Rust Live</b>{' '}
+              (desde acá). En Twitch, para ver el nombre del moderador, el bot necesita el login de nuevo en Ajustes → Plataformas. Kick no dice qué moderador
               fue: sale "por un moderador".
             </li>
           </ol>

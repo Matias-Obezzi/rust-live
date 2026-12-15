@@ -123,7 +123,7 @@ pub fn main(adopt: Option<u32>) {
             Some(c) if c != AGAIN as u32 => {
                 log(&format!("El estudio se cerró solo (código {c:#x}). Vuelve en {} s.", studio.wait.as_secs()));
                 if studio.quick >= 6 {
-                    let text = "Rust OBS se cierra apenas abre, incluso en modo seguro. El detalle está en rust-obs.log.\n\n¿Probar de nuevo?";
+                    let text = "Rust Live se cierra apenas abre, incluso en modo seguro. El detalle está en rust-obs.log.\n\n¿Probar de nuevo?";
                     if !win::ask_retry(text) {
                         break;
                     }
@@ -146,7 +146,7 @@ pub fn main(adopt: Option<u32>) {
             if let Some(c) = p.ended()
                 && c != AGAIN as u32
             {
-                log(&format!("Stream Kit, {name}: se cerró solo (código {c:#x}). Vuelve en {} s.", p.wait.as_secs()));
+                log(&format!("{name}: se cerró solo (código {c:#x}). Vuelve en {} s.", p.wait.as_secs()));
                 if name == "bot" {
                     let _ = std::fs::remove_file(kit::bot_dir().join("estado.json")); // si no, figura conectado
                 }

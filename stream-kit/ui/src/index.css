@@ -218,6 +218,15 @@
     --chart-5: oklch(0.6 0.22 20);
 }
 
+.ventanita body {
+    background: var(--background);
+}
+
+.ventanita {
+    --background: #181820;
+    --card: #20202a;
+}
+
 .dark {
     --exito: oklch(0.72 0.17 155);
     --exito-foreground: oklch(0.2 0.05 155);

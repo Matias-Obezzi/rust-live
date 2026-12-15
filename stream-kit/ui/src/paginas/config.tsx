@@ -2,6 +2,7 @@
 // Prioridades (bitrate, plataforma principal y prueba de subida) y Stream Deck.
 import { ChevronRightIcon } from 'lucide-react'
 import * as React from 'react'
+import { Celular } from '@/components/celular'
 import { Columnas, Encabezado, Seccion } from '@/components/pagina'
 import { Confirmer, confirm } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
@@ -12,7 +13,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { toast } from '@/components/ui/toast'
-import { abrirAfuera, cargarScript, esLocal, get, post } from '@/lib/api'
+import { abrirAfuera, cargarScript, esLocal, get, post, ventana } from '@/lib/api'
 import { type Destino, useEstado } from '@/lib/estado'
 import { cn } from '@/lib/utils'
 import { Prioridades } from './prioridades'
@@ -120,7 +121,7 @@ function SeccionBotonera() {
           ? 'No encontré Stream Deck ni StreamDock en esta PC.'
           : 'Listo: ' +
             d.map((a) => `${a.nombre} ${a.reiniciada ? '(lo reinicié)' : '(abrilo para que lo cargue)'}`).join(', ') +
-            '. Buscá la categoría Stream Kit y arrastrá Delay on/off a una tecla.',
+            '. Buscá la categoría Rust Live y arrastrá Delay on/off a una tecla.',
       })
     } catch (err) {
       setMsg({ texto: (err as Error).message, error: true })
@@ -154,7 +155,7 @@ function SeccionBotonera() {
         </div>
         <p className={hint}>
           Se instala en las que encuentre en esta PC y se reinicia su programa para que lo cargue. Después, en la botonera, buscá la categoría{' '}
-          <b className="text-foreground">Stream Kit</b> y arrastrá <b className="text-foreground">Delay on/off</b> a una tecla.
+          <b className="text-foreground">Rust Live</b> y arrastrá <b className="text-foreground">Delay on/off</b> a una tecla.
         </p>
         <Estado msg={msg} />
       </div>
@@ -224,7 +225,7 @@ function FilaDestino({ d, refrescar }: { d: Destino; refrescar: () => void }) {
       ? ['on', 'Transmitiendo']
       : d.state === 'error'
         ? ['err', 'Error: ' + d.error]
-        : ['', 'Lista: transmite cuando OBS mande']
+        : ['', 'Lista: transmite cuando el estudio mande']
 
   const fallo = (e: Error) => toast.error(e.message)
 
@@ -346,7 +347,7 @@ function Agregar({ tab, p, refrescar }: { tab: string; p: Plataforma; refrescar:
 
   return (
     <div className="grid gap-3">
-      <p className={hint}>Todavía no hay clave: sin ella, Stream Kit no transmite a {p.nombre}.</p>
+      <p className={hint}>Todavía no hay clave: sin ella no se transmite a {p.nombre}.</p>
       <div className={cn('grid gap-3', otras ? 'sm:grid-cols-3' : 'sm:grid-cols-2')}>
         {otras && (
           <Campo id={`nombre-${tab}`} label="Nombre">
@@ -403,7 +404,7 @@ function Transmision({ tab }: { tab: string }) {
 const SECCIONES: Record<string, string> = {
   plataformas: 'Plataformas',
   prioridades: 'Prioridades',
-  botonera: 'Stream Deck',
+  botonera: 'Stream Deck y celular',
 }
 
 const AYUDA: Record<string, React.ReactNode> = {
@@ -416,7 +417,7 @@ const AYUDA: Record<string, React.ReactNode> = {
           los botones: tu canal y el nombre del bot salen de la cuenta con la que entrás en cada una.
         </li>
         <li>
-          En <b>Transmisión</b> de cada pestaña va tu clave de transmisión: OBS le manda el stream a esta app y la app a cada plataforma que tenga
+          En <b>Transmisión</b> de cada pestaña va tu clave de transmisión: al transmitir, el stream sale a cada plataforma que tenga
           clave. El interruptor <b>Activa</b> la pausa sin cortar las demás.
         </li>
         <li>
@@ -436,8 +437,8 @@ const AYUDA: Record<string, React.ReactNode> = {
     <>
       <ol className="list-decimal space-y-1 pl-5">
         <li>
-          <b>Bitrate de cada plataforma</b>: igual que OBS, o uno propio. Con uno propio, esa plataforma se recomprime con la placa de video (o el
-          procesador si no hay) y las demás siguen con lo que manda OBS. Cambiarlo en vivo reconecta a esa plataforma unos segundos.
+          <b>Bitrate de cada plataforma</b>: igual que el estudio, o uno propio. Con uno propio, esa plataforma se recomprime con la placa de video (o el
+          procesador si no hay) y las demás siguen con lo que manda el estudio. Cambiarlo en vivo reconecta a esa plataforma unos segundos.
         </li>
         <li>
           <b>Plataforma principal</b>: la que tiene que andar siempre bien. Si se atrasa o salta, las demás bajan al <b>piso</b> de un salto; cuando
@@ -447,10 +448,10 @@ const AYUDA: Record<string, React.ReactNode> = {
           demás quedan en el piso. Al terminar el stream todas vuelven a lo configurado.
         </li>
         <li>
-          <b>Prueba de subida</b>: sin stream, mide cuánto pasa por una conexión hasta Twitch y te dice qué bitrate usar en OBS.
+          <b>Prueba de subida</b>: sin stream, mide cuánto pasa por una conexión hasta Twitch y te dice qué bitrate usar en el estudio.
         </li>
       </ol>
-      <p>Si la principal se sigue atrasando con las demás en el piso, el límite es la conexión hasta esa plataforma: bajale el bitrate a OBS.</p>
+      <p>Si la principal se sigue atrasando con las demás en el piso, el límite es la conexión hasta esa plataforma: bajale el bitrate al estudio.</p>
     </>
   ),
   botonera: (
@@ -459,7 +460,7 @@ const AYUDA: Record<string, React.ReactNode> = {
         Funciona con Stream Deck (Elgato) y StreamDock (Mirabox). Tocá <b>Instalar el botón</b> con el programa de la botonera instalado.
       </li>
       <li>
-        En la botonera, buscá la categoría <b>Stream Kit</b> y arrastrá <b>Delay on/off</b> a una tecla: rojo sin delay, verde con los segundos de
+        En la botonera, buscá la categoría <b>Rust Live</b> y arrastrá <b>Delay on/off</b> a una tecla: rojo sin delay, verde con los segundos de
         delay.
       </li>
     </ol>
@@ -472,6 +473,16 @@ export default function Pagina() {
   const inicial = location.hash.slice(1)
   const [seccion, setSeccion] = React.useState(() => (inicial in SECCIONES ? inicial : 'plataformas'))
   const [pestana, setPestana] = React.useState(() => (inicial in SECCIONES ? '' : inicial) || 'twitch')
+  // la ventana cambia de sección tocando solo el #, sin recargar
+  React.useEffect(() => {
+    const ir = () => {
+      const h = location.hash.slice(1)
+      setSeccion(h in SECCIONES ? h : 'plataformas')
+      if (!(h in SECCIONES)) setPestana(h || 'twitch')
+    }
+    addEventListener('hashchange', ir)
+    return () => removeEventListener('hashchange', ir)
+  }, [])
   const [datos, setDatos] = React.useState<ConfigResp>()
   const [campos, setCampos] = React.useState<Record<string, string>>({})
   const [secreto, setSecreto] = React.useState('')
@@ -571,7 +582,7 @@ export default function Pagina() {
       <Encabezado titulo="Configuración" ayuda={AYUDA[seccion]} />
 
       <Tabs value={seccion} onValueChange={elegirSeccion}>
-        <TabsList aria-label="Sección" className="mb-2">
+        <TabsList aria-label="Sección" className={cn('mb-2', ventana && 'hidden')}>
           {Object.entries(SECCIONES).map(([v, nombre]) => (
             <TabsTrigger key={v} value={v} className="px-3">
               {nombre}
@@ -581,8 +592,9 @@ export default function Pagina() {
         <TabsContent value="prioridades">
           <Prioridades />
         </TabsContent>
-        <TabsContent value="botonera" className="max-w-3xl">
+        <TabsContent value="botonera" className="grid max-w-3xl gap-4">
           <SeccionBotonera />
+          <Celular />
         </TabsContent>
         <TabsContent value="plataformas" className="grid gap-4">
           {listo === 'error' ? (
@@ -685,7 +697,7 @@ export default function Pagina() {
                   <p className={hint}>
                     {t === 'otras'
                       ? 'Cualquier otra plataforma o servidor que acepte RTMP: ponele un nombre, la URL y la clave.'
-                      : `En ${PLATAFORMAS[t].nombre}, Stream Kit transmite con el mismo delay que en las demás. El bot, el chat y el título todavía son solo de Twitch y Kick.`}
+                      : `En ${PLATAFORMAS[t].nombre} se transmite con el mismo delay que en las demás. El bot, el chat y el título todavía son solo de Twitch y Kick.`}
                   </p>
                 </TabsContent>
               ))}

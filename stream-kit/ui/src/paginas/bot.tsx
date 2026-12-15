@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
-import { ApiError, post } from '@/lib/api'
+import { ApiError, post, ventana } from '@/lib/api'
 import { type BotEstado, useEstado } from '@/lib/estado'
 import { Enlace } from '@/lib/router'
 import { cn } from '@/lib/utils'
@@ -189,7 +189,7 @@ export default function Pagina() {
             <li>
               Primero conectá las cuentas del bot en{' '}
               <Enlace href="/config" className="text-primary underline underline-offset-4">
-                Configuración
+                Ajustes → Plataformas
               </Enlace>
               . Puede ser tu propia cuenta o una nueva para el bot. Si es una cuenta aparte, hacela moderadora en tu chat (
               <code className={codigo}>/mod</code> y su nombre): sin eso habla, pero no puede banear ni borrar.
@@ -365,7 +365,7 @@ export default function Pagina() {
         </Seccion>
       </Columnas>
 
-      <div className="sticky bottom-[calc(3.5rem+env(safe-area-inset-bottom)+0.5rem)] flex flex-wrap items-center gap-3 rounded-xl border bg-card p-3 shadow-sm md:bottom-4 [@media(max-height:600px)]:static">
+      <div className={cn('sticky flex flex-wrap items-center gap-3 rounded-xl border bg-card p-3 shadow-sm [@media(max-height:600px)]:static', ventana ? 'bottom-2' : 'bottom-[calc(3.5rem+env(safe-area-inset-bottom)+0.5rem)] md:bottom-4')}>
         <Button disabled={!sucio} loading={guardando} onClick={guardar} className="max-sm:w-full">
           Guardar
         </Button>

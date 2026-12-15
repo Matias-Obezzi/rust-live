@@ -95,8 +95,8 @@ fn api(platform: &str, method: &str, path: &str, body: Option<&Value>) -> Net<Va
 fn reason(platform: &str, e: &Fail) -> String {
     let name = cap(platform);
     match e {
-        Fail::Missing => format!("Falta conectar tu cuenta de {name}: andá a Configuración"),
-        Fail::Expired => format!("Venció tu sesión de {name}: conectala de nuevo en Configuración"),
+        Fail::Missing => format!("Falta conectar tu cuenta de {name}: andá a Ajustes → Plataformas"),
+        Fail::Expired => format!("Venció tu sesión de {name}: conectala de nuevo en Ajustes → Plataformas"),
         Fail::Io(e) => format!("No pude hablar con {name}: {e}"),
         Fail::Http(code, text) => {
             let said = serde_json::from_str::<Value>(text).ok().and_then(|v| v["message"].as_str().map(String::from)).unwrap_or_default();
@@ -250,7 +250,7 @@ pub fn from_chat(title: bool, value: &str) -> String {
         return if title { "Uso: !titulo <título nuevo>" } else { "Uso: !juego <categoría>" }.into();
     }
     if on.is_empty() {
-        return "No pude: falta conectar la cuenta del canal en Configuración".into();
+        return "No pude: falta conectar la cuenta del canal en Ajustes → Plataformas".into();
     }
     if title && !fits(value, 1, MAX_TITLE, |c| !c.is_ascii_control()) {
         return format!("El título va hasta {MAX_TITLE} caracteres");

@@ -81,6 +81,12 @@ export function cargarScript(src: string): Promise<void> {
   return p
 }
 
+/** Adentro de la ventana de Rust Live el menú es el del estudio: la página va sola y le avisa qué abrir. */
+interface Ventana {
+  postMessage(m: string): void
+}
+export const ventana = (window as unknown as { chrome?: { webview?: Ventana } }).chrome?.webview
+
 export const esLocal = ['127.0.0.1', 'localhost'].includes(location.hostname)
 
 /** Abre un link en el navegador de siempre de la PC (en un panel de OBS, target=_blank abre una ventanita de OBS).

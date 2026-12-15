@@ -352,7 +352,7 @@ fn plugins(old: &Project, p: &mut Project) -> Res<()> {
         let id = f.id;
         if let AudioFx::Vst { path, state } = &mut f.fx {
             let was = had.iter().find(|h| h.0 == id && h.1 == *path);
-            *state = was.ok_or("Los plugins VST se agregan desde la ventana de Rust OBS, en los filtros de la fuente.")?.2.clone();
+            *state = was.ok_or("Los plugins VST se agregan desde la ventana de Rust Live, en los filtros de la fuente.")?.2.clone();
         }
     }
     Ok(())

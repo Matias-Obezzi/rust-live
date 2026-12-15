@@ -141,9 +141,9 @@ pub enum Capture {
 }
 
 #[derive(PartialEq)]
-enum Tab {
+pub enum Tab {
     Studio,
-    Kit,
+    Screens,
 }
 
 pub struct App {
@@ -160,14 +160,19 @@ pub struct App {
     redo: Vec<Arc<Project>>,
     changed: Option<Instant>,
 
-    tab: Tab,
-    chat: bool,
+    pub tab: Tab,
+    pub chat: bool,
     docks: Docks,
     chat_dock: Dock,
-    kit_dock: Dock,
+    screens_dock: Dock,
+    /// La página abierta adentro de una ventanita. Aparte de la de pantallas, para no perderle cambios sin guardar.
+    page_dock: Dock,
     /// Dónde van los paneles web en este cuadro.
     chat_at: Option<Rect>,
-    kit_at: Option<Rect>,
+    screens_at: Option<Rect>,
+    pub page_at: Option<Rect>,
+    pub page_url: String,
+    pub dialog_layer: Option<egui::LayerId>,
     kit_was_ready: bool,
 
     pub selected: Id,
@@ -214,9 +219,13 @@ pub fn run(sh: Arc<Shared>, rx: Receiver<Cmd>) {
         chat: true,
         docks: Docks::default(),
         chat_dock: Dock::default(),
-        kit_dock: Dock::default(),
+        screens_dock: Dock::default(),
+        page_dock: Dock::default(),
         chat_at: None,
-        kit_at: None,
+        screens_at: None,
+        page_at: None,
+        page_url: String::new(),
+        dialog_layer: None,
         kit_was_ready: false,
         selected: 0,
         drag: None,
@@ -308,7 +317,7 @@ impl ApplicationHandler for App {
         if self.gfx.is_some() {
             return;
         }
-        let attrs = Window::default_attributes().with_title("Rust OBS").with_inner_size(winit::dpi::LogicalSize::new(1440., 860.));
+        let attrs = Window::default_attributes().with_title("Rust Live").with_inner_size(winit::dpi::LogicalSize::new(1440., 860.));
         let attrs = attrs.with_active(!recovered()); // que no le saque el teclado al juego
         let gfx = el.create_window(attrs).map_err(|e| e.to_string()).and_then(|w| Gfx::new(Arc::new(w)).map_err(|e| e.to_string()));
         match gfx {
@@ -319,7 +328,7 @@ impl ApplicationHandler for App {
             }
             Err(e) => {
                 log(&format!("No se pudo abrir la ventana: {e}"));
-                rfd::MessageDialog::new().set_title("Rust OBS").set_description(format!("No se pudo abrir la ventana: {e}")).show();
+                rfd::MessageDialog::new().set_title("Rust Live").set_description(format!("No se pudo abrir la ventana: {e}")).show();
                 el.exit();
             }
         }
@@ -415,9 +424,9 @@ impl App {
         self.sh.outputs.lock().paused = was["pausada"] == true;
         self.toast(
             if safe::mode() {
-                "Rust OBS se cerró varias veces seguidas: se abrió en modo seguro, sin plugins VST ni páginas web. Sacá lo último que agregaste y volvé a abrirlo."
+                "Rust Live se cerró varias veces seguidas: se abrió en modo seguro, sin plugins VST ni páginas web. Sacá lo último que agregaste y volvé a abrirlo."
             } else {
-                "Rust OBS se cerró solo y ya se recuperó. El detalle está en rust-obs.anterior.log."
+                "Rust Live se cerró solo y ya se recuperó. El detalle está en rust-obs.anterior.log."
             },
             true,
         );
@@ -743,7 +752,7 @@ impl App {
         let sh = self.sh.clone();
         std::thread::spawn(move || {
             if let Err(e) = kit::call("nucleo", "POST", path, &body) {
-                sh.send(Cmd::Error(format!("Stream Kit: {e}")));
+                sh.send(Cmd::Error(format!("Plataformas y delay: {e}")));
             }
         });
     }
@@ -785,7 +794,7 @@ impl App {
         if self.p.settings.stream.via_kit && !ready {
             if tries == 0 {
                 (self.streaming, self.retry) = (false, None);
-                return self.toast("Stream Kit todavía no está listo. Esperá un momento, o transmití directo desde Ajustes → Transmisión.", true);
+                return self.toast("El envío a tus plataformas todavía no está listo. Esperá un momento, o transmití directo desde Ajustes → Transmisión.", true);
             }
             self.retry = Some((Instant::now() + Duration::from_secs(1), tries)); // está por volver
             return;
@@ -855,7 +864,7 @@ impl App {
         g.refresh_views(views);
         let window = g.main.window.clone();
         let input = state.take_egui_input(&window);
-        (self.chat_at, self.kit_at) = (None, None);
+        (self.chat_at, self.screens_at, self.page_at) = (None, None, None);
         let ctx = self.ctx.clone();
         let out = ctx.run_ui(input, |ui| self.frame(ui));
         let (render, platform, _) = egui_directx11::split_output(out);
@@ -884,7 +893,8 @@ impl App {
         let ready = kit.panel_port > 0;
         if ready && !self.kit_was_ready {
             self.chat_dock.reload();
-            self.kit_dock.reload();
+            self.screens_dock.reload();
+            self.page_dock.reload();
         }
         self.kit_was_ready = ready;
         let scale = window.scale_factor() as f32;
@@ -893,13 +903,20 @@ impl App {
         // ventanas, menús y avisos que pasan por encima
         let floating: Vec<_> = self.ctx.memory(|m| {
             let layers = m.areas().visible_layer_ids();
-            layers.iter().filter(|l| l.order > egui::Order::Background).filter_map(|l| m.area_rect(l.id)).map(px).collect()
+            layers.iter().filter(|l| l.order > egui::Order::Background).filter_map(|l| Some((*l, px(m.area_rect(l.id)?)))).collect()
         });
         let round = (12. * scale) as i32;
-        let (chat, page) = (place(self.chat_at), place(self.kit_at));
+        let all: Vec<_> = floating.iter().map(|f| f.1).collect();
+        let above: Vec<_> = floating.iter().filter(|f| Some(f.0) != self.dialog_layer).map(|f| f.1).collect();
+        let (chat, screens, page) = (place(self.chat_at), place(self.screens_at), place(self.page_at));
         let h = hwnd(window);
-        self.docks.show(&mut self.chat_dock, h, &kit.url("/chat"), chat, &floating, round);
-        self.docks.show(&mut self.kit_dock, h, &kit.url("/"), page, &floating, round);
+        self.docks.show(&mut self.chat_dock, h, &kit.url("/chat"), chat, &all, round);
+        self.docks.show(&mut self.screens_dock, h, &kit.url("/pantallas"), screens, &all, round);
+        let url = if page.is_some() { kit.url(&self.page_url) } else { self.page_dock.url().into() }; // cerrada: queda como estaba
+        self.docks.show(&mut self.page_dock, h, &url, page, &above, round);
+        for text in self.docks.said.take() {
+            self.hear(&text);
+        }
     }
 
     /// El programa a pantalla completa en otro monitor.
@@ -907,7 +924,7 @@ impl App {
         let Some(g) = &mut self.gfx else { return };
         if let Some(n) = self.project_on.take() {
             let at = el.available_monitors().nth(n);
-            let attrs = Window::default_attributes().with_title("Proyector — Rust OBS").with_fullscreen(Some(Fullscreen::Borderless(at)));
+            let attrs = Window::default_attributes().with_title("Proyector — Rust Live").with_fullscreen(Some(Fullscreen::Borderless(at)));
             g.projector = el.create_window(attrs).ok().and_then(|w| Screen::new(&g.gpu, Arc::new(w)).ok());
         }
         let (Some(s), Some((_, srv, _))) = (&mut g.projector, &g.views[0]) else { return };
@@ -935,10 +952,10 @@ impl App {
         let flat = egui::Frame::new().fill(BACK).inner_margin(8);
         Panel::top("arriba").show_separator_line(false).frame(flat).show(ui, |ui| self.top_bar(ui));
         Panel::bottom("estado").show_separator_line(false).frame(flat.inner_margin(egui::Margin::symmetric(10, 4))).show(ui, |ui| self.status_bar(ui));
-        if self.tab == Tab::Kit {
+        if self.tab == Tab::Screens {
             let r = ui.available_rect_before_wrap();
             self.kit_page(ui, r);
-            self.kit_at = Some(r);
+            self.screens_at = Some(r);
         } else {
             if self.chat && self.p.settings.kit.enabled {
                 Panel::right("chat").show_separator_line(false).frame(flat).default_size(320.).size_range(220. ..=640.).show(ui, |ui| {
@@ -962,12 +979,27 @@ impl App {
     }
 
     /// Lo que se ve mientras la página no está lista.
-    fn kit_page(&self, ui: &mut Ui, r: Rect) {
+    /// Una página pide abrir otra, o sumar una pantalla a la escena.
+    fn hear(&mut self, text: &str) {
+        if text.starts_with('/') {
+            return self.open_page(text);
+        }
+        let Ok(v) = serde_json::from_str::<Value>(text) else { return };
+        let Some(url) = v["url"].as_str().filter(|u| u.starts_with("http://127.0.0.1:")) else { return };
+        let (w, h) = if v["vertical"] == true { (1080, 1920) } else { (1920, 1080) };
+        let (id, name) = (self.p.new_id(), self.p.free_name(v["nombre"].as_str().unwrap_or("Pantalla")));
+        self.p.sources.push(Source::new(id, &name, Kind::Browser { url: url.into(), w, h, css: String::new(), reload: false, mute: false }));
+        self.add_item(id);
+        let scene = self.p.scene(self.p.editing()).map_or("", |s| &s.name);
+        self.toast(format!("«{name}» se agregó a la escena {scene}."), false);
+    }
+
+    pub fn kit_page(&self, ui: &mut Ui, r: Rect) {
         let k = self.sh.kit.lock();
         let text = match k.panel_port > 0 {
             true => "",
-            _ if !self.p.settings.kit.enabled => "Stream Kit está apagado. Se prende en Ajustes → Stream Kit.",
-            _ => "Stream Kit está arrancando…",
+            _ if !self.p.settings.kit.enabled => "Esto está apagado. Se prende en Ajustes → General.",
+            _ => "Arrancando…",
         };
         ui.painter().rect_filled(r, 8, CARD);
         ui.scope_builder(UiBuilder::new().max_rect(r.shrink(16.)), |ui| ui.colored_label(DIM, text));
@@ -975,10 +1007,10 @@ impl App {
 
     fn top_bar(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            ui.label(bold("Rust OBS").size(16.));
+            ui.label(bold("Rust Live").size(16.));
             ui.add_space(8.);
             ui.selectable_value(&mut self.tab, Tab::Studio, "Estudio");
-            ui.selectable_value(&mut self.tab, Tab::Kit, "Stream Kit");
+            ui.selectable_value(&mut self.tab, Tab::Screens, "Pantallas").on_hover_text("Chat, alertas, marcos y metas para mostrar en tus escenas");
             ui.add_space(8.);
             let (undo, redo) = (!self.undo.is_empty(), !self.redo.is_empty());
             if ui.add_enabled(undo, egui::Button::new(icon('\u{E7A7}'))).on_hover_text("Deshacer (Ctrl+Z)").clicked() {
@@ -989,7 +1021,7 @@ impl App {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Ajustes").clicked() {
-                    self.open(Dialog::Settings(0));
+                    self.open_page("/config");
                 }
                 if self.p.settings.kit.enabled {
                     ui.toggle_value(&mut self.chat, "Chat");
@@ -1624,19 +1656,25 @@ impl App {
 
     fn platforms(&mut self, ui: &mut Ui) {
         head(ui, "Plataformas", |ui| {
-            if icon_button(ui, '\u{E713}', "Configurarlas en Stream Kit").clicked() {
-                self.tab = Tab::Kit;
+            if icon_button(ui, '\u{E713}', "Cuentas y claves de cada plataforma").clicked() {
+                self.open_page("/config");
+            }
+            if icon_button(ui, '\u{E70F}', "Título y categoría").clicked() {
+                self.open_page("/canal");
             }
         });
         let k = self.sh.kit.lock().clone();
         if !k.ready() {
-            ui.colored_label(DIM, "Stream Kit está arrancando…");
+            ui.colored_label(DIM, "Arrancando…");
             return;
+        }
+        if k.state["ffmpeg"] == false {
+            ui.colored_label(RED, "Falta instalar ffmpeg. En una terminal: winget install ffmpeg");
         }
         let empty = vec![];
         let list = k.state["destinations"].as_array().unwrap_or(&empty);
         if list.is_empty() {
-            ui.colored_label(DIM, "Todavía no hay plataformas. Agregá Twitch, Kick o YouTube desde la pestaña Stream Kit.");
+            ui.colored_label(DIM, "Todavía no hay plataformas. Agregá Twitch, Kick o YouTube con el engranaje.");
         }
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             for d in list {
@@ -1694,7 +1732,7 @@ impl App {
                         _ => (format!("Volver al vivo (delay {:.0} s)", kit.state["delay"].as_f64().unwrap_or(0.)), Action::Live),
                     };
                     let busy = kit.state["busy"].as_str().is_some_and(|b| !b.is_empty());
-                    if ui.add_enabled(!busy, egui::Button::new(text)).on_hover_text("Delay de Stream Kit, sin cortar la transmisión").clicked() {
+                    if ui.add_enabled(!busy, egui::Button::new(text)).on_hover_text("Sin cortar la transmisión. Se configura en Ajustes → Delay.").clicked() {
                         act = Some(a);
                     }
                 }

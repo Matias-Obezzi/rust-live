@@ -247,7 +247,7 @@ pub fn only_instance() -> bool {
         if GetLastError() != ERROR_ALREADY_EXISTS {
             return true;
         }
-        if let Ok(w) = FindWindowW(None, w!("Rust OBS")) {
+        if let Ok(w) = FindWindowW(None, w!("Rust Live")) {
             let _ = ShowWindow(w, SW_RESTORE);
             let _ = SetForegroundWindow(w);
         }
@@ -270,7 +270,7 @@ pub fn exit_now(code: i32) -> ! {
 
 pub fn ask_retry(text: &str) -> bool {
     let text = wide(text);
-    unsafe { MessageBoxW(None, PCWSTR(text.as_ptr()), w!("Rust OBS"), MB_RETRYCANCEL | MB_ICONERROR | MB_SETFOREGROUND) == IDRETRY }
+    unsafe { MessageBoxW(None, PCWSTR(text.as_ptr()), w!("Rust Live"), MB_RETRYCANCEL | MB_ICONERROR | MB_SETFOREGROUND) == IDRETRY }
 }
 
 /// Otro proceso, lo haya arrancado este o no.

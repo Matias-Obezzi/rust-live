@@ -481,7 +481,7 @@ impl Bot {
         seen.insert(key, Instant::now()).is_none()
     }
 
-    /// Un mensaje borrado o alguien baneado, con quién lo hizo. Si lo hizo Stream Kit, la plataforma lo vuelve a avisar: sale una
+    /// Un mensaje borrado o alguien baneado, con quién lo hizo. Si lo hizo Rust Live, la plataforma lo vuelve a avisar: sale una
     /// sola vez, con el aviso de acá.
     fn ruled(&self, platform: &str, r: Ruling) {
         if self.mark(Bot::key(platform, &r)) {
@@ -556,23 +556,23 @@ impl Bot {
         let action = ["borrar", "timeout", "banear", "desbanear"].into_iter().find(|a| *a == str_of(o, "accion")).ok_or("Pedido inválido.")?;
         let r = Ruling {
             action,
-            by: "Stream Kit".into(),
+            by: "Rust Live".into(),
             user: str_of(o, "usuario").into(),
             mid: o["mid"].as_str().map(String::from),
             uid: o["uid"].clone(),
             minutes: o["minutos"].as_i64(),
         };
-        self.rule(platform, r, "Desde el chat de Stream Kit").map_err(|e| {
+        self.rule(platform, r, "Desde el chat de Rust Live").map_err(|e| {
             let name = cap(platform);
             let (code, text) = match e {
                 Fail::Http(code, text) => (code, text),
-                Fail::Expired | Fail::Missing => return format!("El bot no tiene una sesión que ande en {name}: conectala de nuevo en Configuración"),
+                Fail::Expired | Fail::Missing => return format!("El bot no tiene una sesión que ande en {name}: conectala de nuevo en Ajustes → Plataformas"),
                 Fail::Io(e) => return format!("No pude hablar con {name}: {e}"),
             };
             let said = serde_json::from_str::<Value>(&text).ok().and_then(|v| v["message"].as_str().map(String::from)).unwrap_or_default();
             let why = match code {
                 401 | 403 if platform == "kick" && action == "borrar" => {
-                    "falta el permiso de borrar mensajes: activalo en la app de Kick y volvé a conectar el bot de Kick en Configuración".into()
+                    "falta el permiso de borrar mensajes: activalo en la app de Kick y volvé a conectar el bot de Kick en Ajustes → Plataformas".into()
                 }
                 401 | 403 => format!("el bot no es moderador o venció su sesión. En tu chat: /mod {}", if platform == "twitch" { &self.me } else { &self.kick_me }),
                 _ => said,
@@ -594,7 +594,7 @@ impl Bot {
             Act::Ban | Act::Delete => {
                 let action = if a == Act::Ban { "banear" } else { "borrar" };
                 let r = Ruling { action, by: "el bot".into(), user: m.name.clone(), mid: (a == Act::Delete).then(|| m.id.clone()), uid: m.uid.clone(), minutes: None };
-                let _ = self.rule(platform, r, "Spam de viewbots (Stream Kit)"); // ya quedó en el log
+                let _ = self.rule(platform, r, "Spam de viewbots (Rust Live)"); // ya quedó en el log
                 Ok(())
             }
         }
@@ -615,7 +615,7 @@ impl Bot {
                 format!("Clip: https://clips.twitch.tv/{id}")
             }
             Ok(None) => {
-                note("WARNING", "!clip necesita conectar de nuevo la cuenta de Twitch del bot (Configuración): le falta el permiso de clips");
+                note("WARNING", "!clip necesita conectar de nuevo la cuenta de Twitch del bot (Ajustes → Plataformas): le falta el permiso de clips");
                 "No pude clipear: el bot necesita el login de nuevo".into()
             }
             Err(e) => {
@@ -631,7 +631,7 @@ impl Bot {
     fn dead(&self, platform: &str, e: &Fail) {
         if matches!(e, Fail::Expired) {
             if platform == "twitch" { &self.twitch } else { &self.kick }.expire();
-            note("ERROR", &format!("{} rechazó la sesión del bot: volvé a conectarla en Configuración", cap(platform)));
+            note("ERROR", &format!("{} rechazó la sesión del bot: volvé a conectarla en Ajustes → Plataformas", cap(platform)));
         }
     }
 
@@ -653,7 +653,7 @@ impl Bot {
     /// Los ids del canal y del bot en Twitch.
     fn ids(&self) -> Net<(String, String)> {
         if self.channel.is_empty() {
-            return Err("falta conectar tu cuenta de Twitch en Configuración".into());
+            return Err("falta conectar tu cuenta de Twitch en Ajustes → Plataformas".into());
         }
         if !self.ids.lock().contains_key(&self.channel) {
             let v = self.helix("GET", &format!("users?{}", form(&[("login", &self.me), ("login", &self.channel)])), None)?;
@@ -801,7 +801,7 @@ impl Bot {
         for (what, link, want) in [("los follows", &self.follows, wants[0]), ("quién borra y banea", &self.moderation, wants[1])] {
             if !want {
                 if *link.state.lock() != "falta permiso" {
-                    note("WARNING", &format!("para {what} de Twitch, conectá de nuevo la cuenta del bot (Configuración): le falta un permiso"));
+                    note("WARNING", &format!("para {what} de Twitch, conectá de nuevo la cuenta del bot (Ajustes → Plataformas): le falta un permiso"));
                 }
                 link.set("falta permiso");
             }
@@ -1033,7 +1033,7 @@ impl Bot {
 
     fn chatters(&self) -> Net<Value> {
         if !self.scopes()?.contains("moderator:read:chatters") {
-            return Ok(json!({ "error": "Falta un permiso: volvé a conectar la cuenta de Twitch del bot en Configuración" }));
+            return Ok(json!({ "error": "Falta un permiso: volvé a conectar la cuenta de Twitch del bot en Ajustes → Plataformas" }));
         }
         let (room, me) = self.ids()?;
         let (mut names, mut total, mut cursor) = (vec![], 0, String::new());

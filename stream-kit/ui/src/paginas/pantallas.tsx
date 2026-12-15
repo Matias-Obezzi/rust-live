@@ -23,7 +23,7 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
-import { ApiError, cargarScript, get, post } from '@/lib/api'
+import { ApiError, cargarScript, get, post, ventana } from '@/lib/api'
 import { navegar } from '@/lib/router'
 import { cn } from '@/lib/utils'
 
@@ -306,7 +306,7 @@ export default function Pagina() {
       a.id
         ? {
             url: `http://127.0.0.1:${location.port || 80}/pantalla/${a.id}`,
-            tam: a.formato === 'vertical' ? 'Tamaño en OBS: 1080 × 1920' : 'Tamaño en OBS: 1920 × 1080',
+            tam: a.formato === 'vertical' ? '1080 × 1920' : '1920 × 1080',
           }
         : null,
     )
@@ -340,7 +340,7 @@ export default function Pagina() {
   }
   async function borrar() {
     const a = actual.current!
-    if (!a.id || !(await preguntar({ titulo: `¿Borrás la pantalla "${a.nombre}"?`, descripcion: 'En OBS va a quedar vacía.', accion: 'Borrar', peligro: true }))) return
+    if (!a.id || !(await preguntar({ titulo: `¿Borrás la pantalla "${a.nombre}"?`, descripcion: 'En la escena va a quedar vacía.', accion: 'Borrar', peligro: true }))) return
     try {
       await post('/api/pantallas/borrar', { id: a.id })
     } catch (e) {
@@ -447,7 +447,7 @@ export default function Pagina() {
   return (
     <>
       <Encabezado
-        titulo="Pantallas para OBS"
+        titulo="Pantallas"
         ayuda={
           <>
             <ol className="list-decimal space-y-1 pl-5">
@@ -457,19 +457,18 @@ export default function Pagina() {
               </li>
               <li>
                 Tocá una pieza para cambiar sus colores y textos en el panel de la derecha. Lo que ves es una muestra: en
-                OBS sale con el chat y los datos reales.
+                vivo sale con el chat y los datos reales.
               </li>
               <li>
-                Guardá y copiá el link. En OBS: <b>Fuente → Navegador</b>, pegá el link y poné el tamaño de la pantalla
-                (1920 × 1080, o 1080 × 1920 si es vertical). Va arriba de tu juego o tu cámara: lo vacío queda
+                Guardá y tocá <b>Agregar a la escena</b>: queda como una fuente en la escena que tenés abierta. Va arriba de tu juego o tu cámara: lo vacío queda
                 transparente.
               </li>
-              <li>Si después cambiás algo y guardás, OBS lo toma solo en unos segundos.</li>
+              <li>Si después cambiás algo y guardás, el estudio lo toma solo en unos segundos.</li>
               <li>
                 <b>Animaciones</b>: cada pieza tiene cómo entra y, el chat, las alertas y el último seguidor, cómo sale.
                 Las demás entran cuando carga la pantalla, después de la espera que les pongas: con esperas distintas
-                entran una atrás de otra. Para que se vean cada vez que cambiás de escena, en la fuente de OBS tildá{' '}
-                <b>Actualizar navegador cuando la escena se activa</b>. <b>Probar animación</b> la muestra en el lienzo.
+                entran una atrás de otra. Para que se vean cada vez que cambiás de escena, en la fuente tildá{' '}
+                <b>Recargar cuando la escena sale al aire</b>. <b>Probar animación</b> la muestra en el lienzo.
               </li>
               <li>
                 <b>Letra</b>: además de las de siempre, cualquier fuente de Google Fonts: elegí <b>De Google Fonts</b> y
@@ -484,7 +483,7 @@ export default function Pagina() {
               <li>
                 <b>Textos compartidos</b>: escribí <code>{'{tema}'}</code> en un texto, un título de marco o meta, o la
                 cuenta regresiva, y muestra lo que pongas en <b>tema</b> abajo. Lo cambiás una vez y cambia en todas las
-                pantallas (OBS lo toma en unos 15 segundos).
+                pantallas (el estudio lo toma en unos 15 segundos).
               </li>
               <li>
                 El <b>marco de ventana</b> es solo el borde: poné la cámara o la captura de la ventana debajo de esta
@@ -493,7 +492,7 @@ export default function Pagina() {
             </ol>
             <h3 className="pt-2 font-medium text-foreground">Armarlas con una IA (MCP)</h3>
             <p>
-              Stream Kit tiene un servidor MCP en <code>http://127.0.0.1:8080/mcp</code>: un agente de IA puede ver qué
+              Rust Live tiene un servidor MCP en <code>http://127.0.0.1:8080/mcp</code>: un agente de IA puede ver qué
               piezas hay, armar y cambiar pantallas (también su CSS), borrarlas y leer los datos en vivo. Solo contesta a
               esta PC y mientras la app está abierta.
             </p>
@@ -599,11 +598,19 @@ export default function Pagina() {
           </div>
           {link && (
             <p className="mt-3 flex flex-wrap items-center gap-2 text-sm">
-              Link para OBS:
+              Link:
               <code className="rounded-md border bg-muted px-2 py-1 font-mono text-xs break-all">{link.url}</code>
               <CopyButton value={link.url} variant="outline" size="sm" onCopyError={() => avisar('El navegador no dejó copiar: seleccioná el link a mano.')}>
                 Copiar
               </CopyButton>
+              {ventana && (
+                <Button
+                  size="sm"
+                  onClick={() => ventana?.postMessage(JSON.stringify({ nombre: a?.nombre, url: link.url, vertical: a?.formato === 'vertical' }))}
+                >
+                  <PlusIcon aria-hidden /> Agregar a la escena
+                </Button>
+              )}
               <span className="text-muted-foreground">{link.tam}</span>
             </p>
           )}
@@ -953,7 +960,7 @@ function Textos({ alGuardar }: { alGuardar: (t: Record<string, string>) => void 
     try {
       const t = await post<Record<string, string>>('/api/pantallas/textos', Object.fromEntries(filas.filter((f) => f.k.trim()).map((f) => [f.k.trim(), f.v])))
       setSucio(false)
-      setAviso({ texto: 'Guardados. OBS los toma en unos 15 segundos.' })
+      setAviso({ texto: 'Guardados. El estudio los toma en unos 15 segundos.' })
       alGuardar(t)
     } catch (e) {
       setAviso({ texto: e instanceof ApiError ? e.message : 'La app no contestó.', error: true })

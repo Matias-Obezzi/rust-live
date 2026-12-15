@@ -12,6 +12,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler, CoreWebView2EnvironmentOptions, CreateCoreWebView2CompositionControllerCompletedHandler,
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, ProcessFailedEventHandler,
+    WebMessageReceivedEventHandler, take_pwstr,
 };
 use windows::Graphics::Capture::GraphicsCaptureItem;
 use windows::System::DispatcherQueueController;
@@ -23,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, QS_ALLINPUT, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER,
     SetWindowPos, ShowWindow, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
 };
-use windows::core::{Error, HSTRING, Interface, PCWSTR, Result, w};
+use windows::core::{Error, HSTRING, Interface, PCWSTR, PWSTR, Result, w};
 use windows_numerics::Vector2;
 
 /// WebView2 se come los errores de lo que corre en sus avisos: se anotan antes de devolverlos.
@@ -251,6 +252,8 @@ fn setup(compositor: &Compositor, c: &ICoreWebView2CompositionController, kind: 
 #[derive(Default)]
 pub struct Docks {
     env: Rc<RefCell<Option<ICoreWebView2Environment>>>,
+    /// Lo que pidieron las páginas con postMessage.
+    pub said: Rc<RefCell<Vec<String>>>,
     asked: bool,
     /// Se cayó un proceso del navegador: hay que armar los paneles de nuevo.
     broken: Rc<Cell<bool>>,
@@ -304,11 +307,23 @@ impl Docks {
                 Ok(h) => dock.host = h,
                 Err(e) => return crate::log(&format!("Paneles: {e}")),
             }
-            let (slot, broken) = (dock.controller.clone(), self.broken.clone());
+            let (slot, broken, said) = (dock.controller.clone(), self.broken.clone(), self.said.clone());
             let done = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |r, c| {
                 r?;
                 if let Some(c) = &c {
-                    on_failure(&unsafe { c.CoreWebView2()? }, move |_| broken.set(true))?;
+                    let web = unsafe { c.CoreWebView2()? };
+                    on_failure(&web, move |_| broken.set(true))?;
+                    let heard = WebMessageReceivedEventHandler::create(Box::new(move |_, e| {
+                        let (Some(e), mut text) = (e, PWSTR::null()) else { return Ok(()) };
+                        unsafe { e.TryGetWebMessageAsString(&mut text)? };
+                        said.borrow_mut().push(take_pwstr(text));
+                        Ok(())
+                    }));
+                    unsafe {
+                        web.add_WebMessageReceived(&heard, &mut 0)?;
+                        // sin esto, cada página parpadea en blanco al abrir
+                        c.cast::<ICoreWebView2Controller2>()?.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 255, R: 0x18, G: 0x18, B: 0x20 })?;
+                    }
                 }
                 *slot.borrow_mut() = c;
                 Ok(())
@@ -354,6 +369,9 @@ impl Docks {
 }
 
 impl Dock {
+    pub fn url(&self) -> &str {
+        &self.url
+    }
     /// Vuelve a cargar la página: por ejemplo, cuando Stream Kit recién terminó de arrancar.
     pub fn reload(&mut self) {
         self.url.clear();

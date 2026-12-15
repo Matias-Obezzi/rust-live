@@ -1,7 +1,7 @@
-# Rust OBS
+# Rust Live
 
 > Estudio de streaming para Windows: escenas con fuentes, filtros y transiciones como las de OBS, audio, grabación,
-> repetición y transmisión. Adentro trae Stream Kit: delay a demanda, varias plataformas a la vez, bot y chat unificado
+> repetición y transmisión. También delay a demanda, varias plataformas a la vez, bot y chat unificado
 > de Twitch y Kick, cambio de título y pantallas (chat, alertas, marcos, metas…). Un agente de IA lo maneja por su
 > servidor MCP, en http://127.0.0.1:8080/mcp.
 
@@ -20,7 +20,7 @@ ocupado la app usa el siguiente libre: está en `%USERPROFILE%\.rust-obs\stream-
 ## Conectarse por MCP
 
 Servidor MCP por HTTP (transporte "streamable HTTP", respuestas en JSON) en `http://127.0.0.1:8080/mcp`. Solo
-contesta a la misma PC, con la app abierta y Stream Kit prendido en Ajustes; no lleva clave.
+contesta a la misma PC, con la app abierta y «Plataformas, delay, bot y chat» prendido en Ajustes → General; no lleva clave.
 
 - Claude Code: `claude mcp add --transport http rust-obs http://127.0.0.1:8080/mcp`
 - Otros clientes: un servidor MCP de tipo HTTP con esa dirección.
@@ -87,14 +87,14 @@ Otros: bajar el micrófono, `{"op": "replace", "path": "/sources/Micrófono/audi
 `{"op": "add", "path": "/sources/Micrófono/afx/-", "value": {"fx": "NoiseSuppress"}}`; esconder algo,
 `{"op": "replace", "path": "/scenes/Juego/items/Cámara/visible", "value": false}`.
 
-Para mostrar una pantalla de Stream Kit: una fuente `{"Browser": {"url": "<su link>", "w": 1920, "h": 1080}}`.
+Para mostrar una pantalla: una fuente `{"Browser": {"url": "<su link>", "w": 1920, "h": 1080}}`.
 
-## Stream Kit
+## Plataformas, delay y bot
 
 | Herramienta | Qué hace |
 | --- | --- |
-| `ver_stream_kit` | Delay, plataformas, prioridad de subida, bot, presets de título y qué preset va con cada escena |
-| `cambiar_stream_kit` `{que, datos}` | Cambia una de esas partes, o el título del canal. Qué lleva `datos` está en la descripción de la herramienta |
+| `ver_transmision` | Delay, plataformas, prioridad de subida, bot, presets de título y qué preset va con cada escena |
+| `cambiar_transmision` `{que, datos}` | Cambia una de esas partes, o el título del canal. Qué lleva `datos` está en la descripción de la herramienta |
 | `ver_canal` | Título, categoría, idioma y etiquetas de ahora en Twitch y Kick |
 | `buscar_categoria` `{texto}` | Los id de una categoría o juego en cada plataforma |
 

@@ -1,4 +1,4 @@
-//! MCP para agentes de IA: ver y cambiar el estudio (escenas, fuentes, filtros, ajustes), Stream Kit y las pantallas. Cada pedido es
+//! MCP para agentes de IA: ver y cambiar el estudio (escenas, fuentes, filtros, ajustes), lo que sale en vivo y las pantallas. Cada pedido es
 //! un POST con un mensaje JSON-RPC a http://127.0.0.1:8080/mcp. Las herramientas y sus textos están en mcp.json.
 use super::{Res, VERSION, botcfg, call, channel, scenes, screens, str_of};
 use serde_json::{Value, json};
@@ -48,12 +48,12 @@ fn run(name: &str, args: &Value, port: u16) -> Res<Value> {
             "emision": core("GET", "/api/state", &Value::Null).unwrap_or_else(|e| json!({ "error": e })),
             "bot": botcfg::state()["bot"],
         }),
-        "ver_stream_kit" => {
+        "ver_transmision" => {
             let s = core("GET", "/api/state", &Value::Null)?;
             json!({ "delay": s["filler"], "videos": s["files"], "destinos": s["destinations"], "prioridad": s["prioridad"],
                     "bot": botcfg::state()["config"], "presets": channel::presets(), "escenas": scenes::read()["reglas"] })
         }
-        "cambiar_stream_kit" => change(str_of(args, "que"), &args["datos"])?,
+        "cambiar_transmision" => change(str_of(args, "que"), &args["datos"])?,
         "ver_canal" => channel::read(),
         "buscar_categoria" => channel::search(str_of(args, "texto")),
         _ => return Err("No existe esa herramienta.".into()),
@@ -75,7 +75,7 @@ fn change(what: &str, data: &Value) -> Res<Value> {
         return Err("datos tiene que ser un objeto.".into());
     }
     match what {
-        "delay" => core("POST", "/api/settings", data).map(|_| json!({ "listo": false, "aviso": "El video se está preparando: en unos segundos ver_stream_kit muestra lo nuevo." })),
+        "delay" => core("POST", "/api/settings", data).map(|_| json!({ "listo": false, "aviso": "El video se está preparando: en unos segundos ver_transmision muestra lo nuevo." })),
         "prioridad" => core("POST", "/api/destinations/prioridad", data),
         "destino_agregar" => core("POST", "/api/destinations/add", data),
         "destino_cambiar" => core("POST", "/api/destinations/update", data),
@@ -109,7 +109,7 @@ pub fn answer(m: &Value, port: u16) -> Option<Value> {
     match method {
         "initialize" => {
             let version = VERSIONS.iter().find(|v| p["protocolVersion"] == **v).unwrap_or(&VERSIONS[0]);
-            ok(json!({ "protocolVersion": version, "capabilities": { "tools": {} }, "serverInfo": { "name": "rust-obs", "title": "Rust OBS", "version": VERSION },
+            ok(json!({ "protocolVersion": version, "capabilities": { "tools": {} }, "serverInfo": { "name": "rust-obs", "title": "Rust Live", "version": VERSION },
                 "instructions": format!("{} Guía completa, con cada pieza y sus opciones: http://127.0.0.1:{port}/llms.txt", str_of(&TEXTS, "instrucciones")) }))
         }
         "ping" => ok(json!({})),
@@ -151,7 +151,7 @@ mod tests {
             (r["isError"] == true, str_of(&r["content"][0], "text").to_string())
         };
         assert!(call("cambiar_estudio", json!({ "cambios": [] })).1.contains("El estudio no contesta"));
-        assert!(call("cambiar_stream_kit", json!({ "que": "bot", "datos": { "clave": 1 } })).1.contains("no tiene «clave»"));
+        assert!(call("cambiar_transmision", json!({ "que": "bot", "datos": { "clave": 1 } })).1.contains("no tiene «clave»"));
         let (failed, text) = call("guardar_pantalla", json!({ "pantalla": { "nombre": "MCP", "piezas": [{ "tipo": "chat", "x": 0, "y": 0, "w": 400, "h": 300 }] } }));
         assert!(!failed, "{text}");
         let p: Value = serde_json::from_str(&text).unwrap();

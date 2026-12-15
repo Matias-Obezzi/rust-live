@@ -2,6 +2,7 @@
 import * as React from 'react'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { type Destino, useEstado } from '@/lib/estado'
+import { ventana } from '@/lib/api'
 import { hace, mbps, numero, segundos } from '@/lib/formato'
 import { cn } from '@/lib/utils'
 
@@ -84,7 +85,7 @@ export function BarraEstado() {
   const { estado: s, bot: info, caido } = useEstado()
   if (caido || !s)
     return (
-      <Chip tono={caido ? 'mal' : 'apagado'}>{caido ? 'Stream Kit no contesta: vuelve solo en unos segundos' : 'Cargando…'}</Chip>
+      <Chip tono={caido ? 'mal' : 'apagado'}>{caido ? 'No contesta: vuelve solo en unos segundos' : 'Cargando…'}</Chip>
     )
   const activas = s.destinations.filter((d) => d.enabled)
   const enVivo = activas.some((d) => d.state === 'live')
@@ -97,14 +98,19 @@ export function BarraEstado() {
   const total = viendo.reduce((a, [, n]) => a + n, 0)
   return (
     <>
-      <Pastilla tono={enVivo ? 'vivo' : 'apagado'}>{enVivo ? 'En vivo' : 'Fuera del aire'}</Pastilla>
-      <Pastilla tono={s.mode}>{modo}</Pastilla>
-      <Chip tono={s.obs ? 'ok' : 'apagado'} detalle={s.obs ? 'Lo que manda OBS a Stream Kit' : 'OBS no está transmitiendo'}>
-        OBS{s.obs && red?.entrada_kbps ? ` ${mbps(red.entrada_kbps)}` : ''}
-      </Chip>
-      {activas.map((d) => (
-        <ChipDestino key={d.id} d={d} />
-      ))}
+      {/* en la ventana, esto ya lo muestran los paneles del estudio */}
+      {!ventana && (
+        <>
+          <Pastilla tono={enVivo ? 'vivo' : 'apagado'}>{enVivo ? 'En vivo' : 'Fuera del aire'}</Pastilla>
+          <Pastilla tono={s.mode}>{modo}</Pastilla>
+          <Chip tono={s.obs ? 'ok' : 'apagado'} detalle={s.obs ? 'Lo que manda el estudio' : 'El estudio no está transmitiendo'}>
+            Estudio{s.obs && red?.entrada_kbps ? ` ${mbps(red.entrada_kbps)}` : ''}
+          </Chip>
+          {activas.map((d) => (
+            <ChipDestino key={d.id} d={d} />
+          ))}
+        </>
+      )}
       {s.sending && perdida != null && (
         <Chip
           tono={perdida < 0.1 ? 'ok' : perdida < 0.3 ? 'medio' : 'mal'}

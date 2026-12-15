@@ -1,4 +1,4 @@
-//! Rust OBS: estudio de streaming para Windows.
+//! Rust Live: estudio de streaming para Windows.
 #![windows_subsystem = "windows"]
 
 mod agent;
@@ -180,7 +180,7 @@ fn studio() {
     let s = sh.clone();
     safe::keep("Vigía", move || watchdog(&s));
     agent::serve(&sh);
-    let each: [(&str, fn(&Arc<Shared>)); 4] = [("Motor de video", engine::run), ("Audio", audio::run), ("obs-websocket", obsws::run), ("Estado de Stream Kit", streamkit::run)];
+    let each: [(&str, fn(&Arc<Shared>)); 4] = [("Motor de video", engine::run), ("Audio", audio::run), ("obs-websocket", obsws::run), ("Estado de las plataformas", streamkit::run)];
     for (name, f) in each {
         let sh = sh.clone();
         safe::keep(name, move || f(&sh));

@@ -8,7 +8,7 @@ export default function App() {
   const ruta = useRuta()
   const pagina = PAGINAS.find((p) => p.ruta === ruta)
   React.useEffect(() => {
-    document.title = `${pagina?.titulo ?? 'No existe'} · Stream Kit`
+    document.title = `${pagina?.titulo ?? 'No existe'} · Rust Live`
   }, [pagina])
   const Pagina = pagina?.componente
   return (

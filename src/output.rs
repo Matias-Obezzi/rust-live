@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 pub type Frame = Arc<Vec<u8>>;
 
-/// Otro ffmpeg, elegido en la config de Stream Kit.
+/// Otro ffmpeg, elegido en la config de Rust Live.
 pub static FFMPEG: OnceLock<PathBuf> = OnceLock::new();
 
 /// ffmpeg al lado del .exe si está, si no el del PATH.
@@ -190,7 +190,7 @@ impl Output {
         } else {
             format!("{}/{}", c.url.trim().trim_end_matches('/'), c.key.trim())
         };
-        // RTMP clásico es H.264: es lo que aceptan Stream Kit y todas las plataformas
+        // RTMP clásico es H.264: es lo que aceptan Rust Live y todas las plataformas
         let enc = if matches!(c.encoder, Encoder::NvHevc | Encoder::NvAv1) { Encoder::NvH264 } else { c.encoder };
         let mut rest = video_args(enc, Rate::Cbr(c.kbps), s.fps);
         rest.extend(["-profile:v", "high", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a"].map(String::from));

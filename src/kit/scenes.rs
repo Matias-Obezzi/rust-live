@@ -45,7 +45,7 @@ fn apply(scene: &str, name: &str) {
     let Some(mut p) = channel::presets().into_iter().find(|p| str_of(p, "nombre") == name) else { return };
     let on: Vec<&str> = channel::BOTH.into_iter().filter(|p| channel::token_file(p).exists()).collect();
     let r = if on.is_empty() {
-        json!({ "error": "Falta conectar tu cuenta de Twitch o de Kick en Configuración" })
+        json!({ "error": "Falta conectar tu cuenta de Twitch o de Kick en Ajustes → Plataformas" })
     } else {
         let ids: Map<String, Value> = p["categorias"].as_object().into_iter().flatten().map(|(k, c)| (k.clone(), c["id"].clone())).collect();
         (p["plataformas"], p["categorias"]) = (json!(on), ids.into());
