@@ -4,7 +4,9 @@
 mod audio;
 mod browser;
 mod capture;
+mod dialogs;
 mod dsp;
+mod edit;
 mod engine;
 mod filters;
 mod gpu;
@@ -14,7 +16,9 @@ mod model;
 mod obsws;
 mod output;
 mod safe;
+mod streamkit;
 mod text;
+mod ui;
 mod video;
 mod vst;
 mod vst2;
@@ -60,6 +64,7 @@ pub struct Shared {
     /// Texturas del programa y de la vista previa, para abrir desde la interfaz.
     pub views: Mutex<[isize; 2]>,
     pub stats: Mutex<Stats>,
+    pub kit: Mutex<streamkit::Kit>,
     pub restart: Mutex<Vec<Id>>,
     pub screenshot: Mutex<Option<PathBuf>>,
     /// Fuente y filtro cuya ventana de VST hay que abrir.
@@ -86,6 +91,7 @@ impl Shared {
             outputs: Mutex::default(),
             views: Mutex::default(),
             stats: Mutex::default(),
+            kit: Mutex::default(),
             restart: Mutex::default(),
             screenshot: Mutex::default(),
             open_vst: Mutex::default(),
@@ -153,6 +159,49 @@ fn main() {
     match role {
         "--nucleo" => kit::core::main(has("--recuperado")),
         "--vst" => vst::main(args.get(1).map_or("", String::as_str)),
+        "--estudio" => studio(),
         _ => log(&format!("Opción desconocida: {role}")),
+    }
+}
+
+/// El proceso de la interfaz, el motor, el audio y las salidas.
+fn studio() {
+    unsafe { windows::Win32::Media::timeBeginPeriod(1) }; // esperas de 1 ms: sin esto son de 15
+    let (sh, rx) = Shared::new(model::load());
+    // antes que nada: si el estudio se cayó al aire, el núcleo no tiene que creer que se cortó a propósito
+    sh.on_air.store(ui::before()["transmitiendo"] == true, std::sync::atomic::Ordering::Relaxed);
+    std::thread::spawn(output::auto_encoder); // así al transmitir ya se sabe
+    safe::keep("Guardián", guardian::watch);
+    let s = sh.clone();
+    safe::keep("Vigía", move || watchdog(&s));
+    let each: [(&str, fn(&Arc<Shared>)); 4] = [("Motor de video", engine::run), ("Audio", audio::run), ("obs-websocket", obsws::run), ("Estado de Stream Kit", streamkit::run)];
+    for (name, f) in each {
+        let sh = sh.clone();
+        safe::keep(name, move || f(&sh));
+    }
+    ui::run(sh, rx);
+}
+
+/// Algo colgado no se puede arreglar desde adentro: se anota y se cierra, y el guardián abre todo de nuevo como estaba.
+fn watchdog(sh: &Shared) {
+    use std::sync::atomic::Ordering::Relaxed;
+    use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::IsHungAppWindow};
+    let mut seen = [0u64; 2];
+    let mut stuck = [0u32; 3]; // segundos contados acá: si la PC se suspende, no corren
+    while !sh.quit.load(Relaxed) {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        for i in 0..2 {
+            let now = sh.beats[i].load(Relaxed);
+            stuck[i] = if now == seen[i] && now > 0 { stuck[i] + 1 } else { 0 };
+            seen[i] = now;
+        }
+        let hung = unsafe { IsHungAppWindow(HWND(sh.window.load(Relaxed) as _)) }.as_bool();
+        stuck[2] = if hung { stuck[2] + 1 } else { 0 };
+        for ((name, limit), n) in [("El motor de video", 12), ("El audio", 12), ("La ventana", 25)].into_iter().zip(stuck) {
+            if n >= limit {
+                log(&format!("{name} no responde hace {n} s: se vuelve a abrir el estudio."));
+                win::exit_now(101);
+            }
+        }
     }
 }

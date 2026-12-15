@@ -1,0 +1,977 @@
+//! Las ventanitas: propiedades, filtros, transformación, audio avanzado, transición y ajustes.
+use crate::model::*;
+use crate::ui::{ACCENT, App, Capture, DIM, RED, icon_button};
+use crate::{audio, kit, obsws, text, video, win};
+use egui::{Color32, DragValue, Grid, RichText, ScrollArea, Slider, Ui};
+use std::path::PathBuf;
+use parking_lot::Mutex;
+use std::sync::Arc;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Target {
+    Source(Id),
+    Scene(Id),
+}
+
+pub enum Dialog {
+    Source(Id),
+    /// De quién, y el filtro elegido.
+    Filters(Target, Id),
+    /// Escena e ítem.
+    Transform(Id, Id),
+    Audio,
+    /// De todas, o la propia de una escena.
+    Transition(Option<Id>),
+    Settings(usize),
+    Rename(Target, String),
+    Quit,
+}
+
+/// Lo que hay para elegir en esta PC. Se busca en otro hilo al abrir un diálogo, porque tarda.
+#[derive(Clone, Default)]
+pub struct Lists {
+    screens: Vec<(String, String)>,
+    windows: Vec<win::Window>,
+    cameras: Vec<String>,
+    /// Cámara y sus modos.
+    modes: (String, Vec<(u32, u32, u32)>),
+    inputs: Vec<String>,
+    outputs: Vec<String>,
+    fonts: Vec<String>,
+}
+
+impl App {
+    pub fn open(&mut self, d: Dialog) {
+        self.dialog = Some(d);
+        let lists = self.lists.clone();
+        std::thread::spawn(move || {
+            let _ = wasapi::initialize_mta();
+            let screens = win::screens().into_iter().map(|s| (s.id.clone(), s.label())).collect();
+            let (windows, inputs, outputs) = (win::windows(), audio::devices(wasapi::Direction::Capture), audio::devices(wasapi::Direction::Render));
+            let fonts = text::fonts();
+            {
+                let mut l = lists.lock();
+                (l.screens, l.windows, l.inputs, l.outputs, l.fonts) = (screens, windows, inputs, outputs, fonts);
+            }
+            let cameras = video::cameras();
+            lists.lock().cameras = cameras;
+        });
+    }
+
+    pub fn dialogs(&mut self, ctx: &egui::Context, area: egui::Rect) {
+        let Some(mut d) = self.dialog.take() else { return };
+        let name = |t: &Target| match t {
+            Target::Source(id) => self.p.source(*id).map(|s| s.name.clone()),
+            Target::Scene(id) => self.p.scene(*id).map(|s| s.name.clone()),
+        };
+        let title = match &d {
+            Dialog::Source(id) => name(&Target::Source(*id)).map(|n| format!("Propiedades de {n}")),
+            Dialog::Filters(t, _) => name(t).map(|n| format!("Filtros de {n}")),
+            Dialog::Transform(s, i) => self.p.scene(*s).and_then(|s| s.items.iter().find(|x| x.id == *i)).map(|_| "Transformar".into()),
+            Dialog::Audio => Some("Audio avanzado".into()),
+            Dialog::Transition(None) => Some("Transición entre escenas".into()),
+            Dialog::Transition(Some(id)) => name(&Target::Scene(*id)).map(|n| format!("Transición al entrar a {n}")),
+            Dialog::Settings(_) => Some("Ajustes".into()),
+            Dialog::Rename(t, _) => name(t).map(|_| "Renombrar".into()),
+            Dialog::Quit => Some("¿Cortar y salir?".into()),
+        };
+        let Some(title) = title else { return }; // lo borraron mientras estaba abierto
+        let width: f32 = match d {
+            Dialog::Audio => 860.,
+            Dialog::Filters(..) | Dialog::Settings(_) => 620.,
+            Dialog::Rename(..) | Dialog::Quit => 300.,
+            _ => 440.,
+        };
+        let (mut open, mut done) = (true, false);
+        egui::Window::new(title)
+            .id(egui::Id::new("dialogo").with(std::mem::discriminant(&d)))
+            .collapsible(false)
+            .default_width(width)
+            .default_height(if width < 400. { 90. } else { 400. })
+            .default_pos(area.center() - egui::vec2(width / 2., 260.))
+            .constrain_to(area)
+            .vscroll(true)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.set_min_width(width.min(area.width() - 40.));
+                done = self.dialog_body(ui, &mut d);
+            });
+        let escape = !ctx.egui_wants_keyboard_input() && self.capture.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        if !open || done || escape {
+            self.capture = None;
+        } else if self.dialog.is_none() {
+            self.dialog = Some(d);
+        }
+    }
+
+    /// Devuelve si ya se puede cerrar.
+    fn dialog_body(&mut self, ui: &mut Ui, d: &mut Dialog) -> bool {
+        let lists = self.lists.lock().clone();
+        match d {
+            Dialog::Source(id) => {
+                let Some(s) = self.p.source_mut(*id) else { return true };
+                form(ui, "fuente", |ui| kind_form(ui, &mut s.kind, &lists, &self.lists));
+                if matches!(s.kind, Kind::Media { .. } | Kind::Browser { .. } | Kind::Slideshow { .. }) && ui.button("Volver a empezar").clicked() {
+                    self.sh.restart.lock().push(*id);
+                }
+            }
+            Dialog::Filters(t, sel) => self.filters(ui, *t, sel),
+            Dialog::Transform(scene, item) => {
+                if let Some(it) = self.p.scene_mut(*scene).and_then(|s| s.items.iter_mut().find(|i| i.id == *item)) {
+                    form(ui, "transformar", |ui| transform_form(ui, it));
+                }
+            }
+            Dialog::Audio => self.advanced_audio(ui, &lists),
+            Dialog::Transition(None) => transition_form(ui, &mut self.p.transition),
+            Dialog::Transition(Some(id)) => {
+                let general = self.p.transition.clone();
+                let Some(s) = self.p.scene_mut(*id) else { return true };
+                let mut own = s.transition.is_some();
+                if ui.checkbox(&mut own, "Usar una transición propia para esta escena").changed() {
+                    s.transition = own.then_some(general);
+                }
+                if let Some(t) = &mut s.transition {
+                    transition_form(ui, t);
+                }
+            }
+            Dialog::Settings(tab) => self.settings(ui, tab),
+            Dialog::Rename(t, text) => {
+                let r = ui.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY));
+                if ui.memory(|m| m.focused().is_none()) && !r.lost_focus() {
+                    r.request_focus();
+                }
+                let ok = ui.button("Listo").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                if ok && !text.trim().is_empty() {
+                    let name = match t {
+                        Target::Source(id) => self.p.source_mut(*id).map(|s| &mut s.name),
+                        Target::Scene(id) => self.p.scene_mut(*id).map(|s| &mut s.name),
+                    };
+                    if let Some(n) = name {
+                        *n = text.trim().into();
+                    }
+                }
+                return ok;
+            }
+            Dialog::Quit => {
+                ui.label("Estás transmitiendo o grabando. Si salís se corta; la grabación queda guardada.");
+                let mut stay = false;
+                ui.horizontal(|ui| {
+                    stay = ui.button("Seguir").clicked();
+                    if ui.add(egui::Button::new(RichText::new("Cortar y salir").color(Color32::WHITE)).fill(RED)).clicked() {
+                        self.leave();
+                    }
+                });
+                return stay;
+            }
+        }
+        false
+    }
+
+    fn filters(&mut self, ui: &mut Ui, t: Target, sel: &mut Id) {
+        let others: Vec<(Id, String)> =
+            self.p.sources.iter().filter(|s| s.kind.has_audio() && t != Target::Source(s.id)).map(|s| (s.id, s.name.clone())).collect();
+        let Project { scenes, sources, next_id, .. } = &mut self.p;
+        let fx = match t {
+            Target::Scene(id) => scenes.iter_mut().find(|s| s.id == id).map(|s| &mut s.fx),
+            Target::Source(id) => {
+                let Some(s) = sources.iter_mut().find(|s| s.id == id) else { return };
+                if s.kind.has_audio() {
+                    filter_list(ui, "Efectos de sonido", &mut s.afx, AudioFx::all(), AudioFx::label, next_id, sel, |ui, f| {
+                        if audio_fx(ui, &mut f.fx, &others) {
+                            *self.sh.open_vst.lock() = Some((id, f.id));
+                        }
+                    });
+                }
+                s.kind.has_video().then_some(&mut s.fx)
+            }
+        };
+        if let Some(fx) = fx {
+            filter_list(ui, "Efectos de video", fx, VideoFx::all(), VideoFx::label, next_id, sel, |ui, f| video_fx(ui, &mut f.fx));
+        }
+    }
+
+    fn advanced_audio(&mut self, ui: &mut Ui, lists: &Lists) {
+        let capture = &mut self.capture;
+        ScrollArea::horizontal().show(ui, |ui| {
+            Grid::new("audio").striped(true).spacing([14., 8.]).show(ui, |ui| {
+                for t in ["Fuente", "Volumen (dB)", "Mono", "Balance", "Retraso (ms)", "Monitoreo", "Pistas", "Tecla para hablar"] {
+                    ui.colored_label(DIM, t);
+                }
+                ui.end_row();
+                for s in self.p.sources.iter_mut().filter(|s| s.kind.has_audio()) {
+                    let a = &mut s.audio;
+                    ui.add(egui::Label::new(&s.name).truncate());
+                    ui.add(DragValue::new(&mut a.db).range(-100. ..=26.).speed(0.1).max_decimals(1));
+                    ui.checkbox(&mut a.mono, "");
+                    if ui.add(Slider::new(&mut a.balance, -1. ..=1.).show_value(false)).on_hover_text("Doble clic: centro").double_clicked() {
+                        a.balance = 0.;
+                    }
+                    ui.add(DragValue::new(&mut a.offset_ms).range(0..=5000));
+                    combo_in(ui, ("monitoreo", s.id), &mut a.monitor, Monitor::ALL, Monitor::label);
+                    ui.horizontal(|ui| tracks(ui, &mut a.tracks));
+                    let waiting = matches!(capture, Some((Capture::PushToTalk(id), _)) if *id == s.id);
+                    let text = match a.push_to_talk {
+                        _ if waiting => "Apretá una tecla…".into(),
+                        0 => "Siempre abierto".into(),
+                        k => win::key_name(k),
+                    };
+                    if ui.button(text).on_hover_text("Solo suena mientras la mantenés apretada. Escape: siempre abierto.").clicked() {
+                        *capture = Some((Capture::PushToTalk(s.id), vec![]));
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+        form(ui, "monitoreo", |ui| pick(ui, "Escuchar el monitoreo en", &mut self.p.settings.monitor_device, &names(&lists.outputs), "Predeterminado"));
+    }
+
+    fn settings(&mut self, ui: &mut Ui, tab: &mut usize) {
+        ui.horizontal(|ui| {
+            for (i, t) in ["Transmisión", "Grabación", "Video", "Atajos", "Stream Kit"].iter().enumerate() {
+                ui.selectable_value(tab, i, *t);
+            }
+        });
+        ui.separator();
+        let busy = self.sh.outputs.lock().any();
+        let s = &mut self.p.settings;
+        match tab {
+            0 => {
+                if busy {
+                    ui.colored_label(DIM, "Los cambios valen desde la próxima transmisión.");
+                }
+                form(ui, "transmision", |ui| {
+                    ui.label("Mandar a");
+                    ui.vertical(|ui| {
+                        ui.radio_value(&mut s.stream.via_kit, true, "Stream Kit (varias plataformas y delay)");
+                        ui.radio_value(&mut s.stream.via_kit, false, "Un servidor directo");
+                    });
+                    ui.end_row();
+                    if !s.stream.via_kit {
+                        ui.label("Servidor");
+                        ui.add(egui::TextEdit::singleline(&mut s.stream.url).hint_text("rtmp://…").desired_width(f32::INFINITY));
+                        ui.end_row();
+                        ui.label("Clave");
+                        ui.add(egui::TextEdit::singleline(&mut s.stream.key).password(true).desired_width(f32::INFINITY));
+                        ui.end_row();
+                    }
+                    let h264 = [Encoder::Auto, Encoder::NvH264, Encoder::X264, Encoder::QsvH264, Encoder::AmfH264];
+                    combo(ui, "Codificador", &mut s.stream.encoder, &h264, Encoder::label);
+                    drag(ui, "Bitrate de video", &mut s.stream.kbps, 500..=50000, " kbps");
+                    drag(ui, "Bitrate de audio", &mut s.stream.audio_kbps, 64..=320, " kbps");
+                    drag(ui, "Pista de audio", &mut s.stream.track, 1..=6, "");
+                    ui.label("Pista VOD de Twitch");
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut s.stream.vod, "Mandar aparte la pista").on_hover_text("Para que la música suene en vivo pero no quede en el VOD.");
+                        ui.add_enabled(s.stream.vod, DragValue::new(&mut s.stream.vod_track).range(1..=6));
+                    });
+                    ui.end_row();
+                });
+            }
+            1 => form(ui, "grabacion", |ui| {
+                ui.label("Carpeta");
+                ui.horizontal(|ui| {
+                    let mut dir = s.record.dir.display().to_string();
+                    if path_box(ui, "carpeta", &mut dir, Picker::Folder) {
+                        s.record.dir = PathBuf::from(dir);
+                    }
+                });
+                ui.end_row();
+                combo(ui, "Formato", &mut s.record.container, Container::ALL, Container::label);
+                combo(ui, "Codificador", &mut s.record.encoder, Encoder::ALL, Encoder::label);
+                ui.label("Calidad");
+                ui.add(Slider::new(&mut s.record.quality, 12..=34)).on_hover_text("Más bajo se ve mejor y pesa más.");
+                ui.end_row();
+                drag(ui, "Bitrate de audio", &mut s.record.audio_kbps, 64..=320, " kbps");
+                ui.label("Pistas");
+                ui.horizontal(|ui| tracks(ui, &mut s.record.tracks));
+                ui.end_row();
+                drag(ui, "Repetición: los últimos", &mut s.replay_seconds, 5..=600, " s");
+            }),
+            2 => {
+                if busy {
+                    ui.colored_label(DIM, "Para cambiar esto, primero cortá la transmisión, la grabación y la repetición.");
+                }
+                ui.add_enabled_ui(!busy, |ui| {
+                    form(ui, "video", |ui| {
+                        resolution(ui, "Lienzo", &mut s.width, &mut s.height);
+                        resolution(ui, "Salida", &mut s.out_width, &mut s.out_height);
+                        (s.out_width, s.out_height) = (s.out_width & !1, s.out_height & !1); // NV12 pide medidas pares
+                        combo(ui, "Filtro para achicar", &mut s.scaling, Scaling::ALL, Scaling::label);
+                        ui.label("Cuadros por segundo");
+                        egui::ComboBox::from_id_salt("fps").selected_text(s.fps.to_string()).show_ui(ui, |ui| {
+                            for f in [24, 25, 30, 48, 50, 60, 120, 144] {
+                                ui.selectable_value(&mut s.fps, f, f.to_string());
+                            }
+                        });
+                        ui.end_row();
+                    });
+                });
+            }
+            3 => self.hotkey_list(ui),
+            _ => {
+                form(ui, "kit", |ui| {
+                    check(ui, "Abrir Stream Kit junto con Rust OBS", &mut s.kit.enabled);
+                    path_row(ui, "Carpeta de datos", &mut s.kit.data, Picker::Folder);
+                });
+                ui.colored_label(
+                    DIM,
+                    "Carpeta vacía: una propia. Los cambios de acá valen al volver a abrir Rust OBS.",
+                );
+                if ui.button("Traer los datos de otro Stream Kit…").on_hover_text("Copia sus cuentas, plataformas, pantallas y videos acá. Elegí su carpeta «datos».").clicked() {
+                    let sh = self.sh.clone();
+                    std::thread::spawn(move || {
+                        let Some(dir) = rfd::FileDialog::new().set_title("Carpeta «datos» de Stream Kit").pick_folder() else { return };
+                        let r = kit::call("nucleo", "POST", "/nucleo/importar", &serde_json::json!({ "carpeta": dir }));
+                        sh.send(match r {
+                            Ok(_) => crate::Cmd::Info("Datos traídos. Cerrá el otro Stream Kit: con la misma cuenta de Kick en los dos, uno desconecta al otro.".into()),
+                            Err(e) => crate::Cmd::Error(format!("No se pudieron traer los datos: {e}")),
+                        });
+                    });
+                }
+                ui.separator();
+                let (port, password) = obsws::config();
+                ui.label("Para conectar un Stream Deck u otra app hecha para OBS (obs-websocket):");
+                ui.horizontal(|ui| {
+                    ui.label(format!("ws://127.0.0.1:{port}"));
+                    if ui.button("Copiar contraseña").clicked() {
+                        ui.ctx().copy_text(password);
+                    }
+                });
+            }
+        }
+    }
+
+    fn hotkey_list(&mut self, ui: &mut Ui) {
+        use Action::*;
+        let mut all: Vec<(Action, String)> = [
+            (ToggleStream, "Transmitir / cortar"),
+            (ToggleRecord, "Grabar / parar"),
+            (TogglePause, "Pausar la grabación"),
+            (ToggleReplay, "Prender / apagar la repetición"),
+            (SaveReplay, "Guardar la repetición"),
+            (Screenshot, "Guardar una captura"),
+            (Delay, "Activar el delay"),
+            (Live, "Volver al vivo"),
+            (ToggleStudio, "Modo estudio"),
+            (Transition, "Transición (modo estudio)"),
+        ]
+        .map(|(a, t)| (a, t.to_string()))
+        .into();
+        all.extend(self.p.scenes.iter().map(|s| (Scene(s.id), format!("Ir a la escena {}", s.name))));
+        all.extend(self.p.sources.iter().filter(|s| s.kind.has_audio()).map(|s| (ToggleMute(s.id), format!("Silenciar {}", s.name))));
+        for s in &self.p.scenes {
+            for i in &s.items {
+                let name = self.p.source(i.source).map_or("", |s| &s.name);
+                all.push((ToggleItem(s.id, i.id), format!("Mostrar / ocultar {name} en {}", s.name)));
+            }
+        }
+        ui.colored_label(DIM, "Andan aunque estés en otro programa. Escape quita el atajo.");
+        form(ui, "atajos", |ui| {
+            for (a, t) in all {
+                ui.label(t);
+                let key = self.p.settings.hotkeys.iter().find(|h| h.action == a);
+                let waiting = matches!(&self.capture, Some((Capture::Hotkey(x), _)) if *x == a);
+                let text = match key {
+                    _ if waiting => "Apretá las teclas…".into(),
+                    Some(h) => h.keys.iter().map(|k| win::key_name(*k)).collect::<Vec<_>>().join(" + "),
+                    None => "Asignar".into(),
+                };
+                if ui.add(egui::Button::new(text).selected(waiting)).clicked() {
+                    self.capture = Some((Capture::Hotkey(a), vec![]));
+                }
+                ui.end_row();
+            }
+        });
+    }
+}
+
+// -------------------------------------------------------------------- piezas
+
+fn form(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
+    Grid::new(id).num_columns(2).spacing([16., 8.]).min_col_width(130.).show(ui, add);
+}
+
+fn combo_in<T: Copy + PartialEq>(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, v: &mut T, all: &[T], label: fn(T) -> &'static str) {
+    egui::ComboBox::from_id_salt(id).selected_text(label(*v)).width(180.).show_ui(ui, |ui| {
+        for o in all {
+            ui.selectable_value(v, *o, label(*o));
+        }
+    });
+}
+fn combo<T: Copy + PartialEq>(ui: &mut Ui, name: &str, v: &mut T, all: &[T], label: fn(T) -> &'static str) {
+    ui.label(name);
+    combo_in(ui, name, v, all, label);
+    ui.end_row();
+}
+
+fn slider(ui: &mut Ui, name: &str, v: &mut f32, (min, max): (f32, f32), suffix: &str) {
+    ui.label(name);
+    ui.spacing_mut().slider_width = 220.;
+    ui.add(Slider::new(v, min..=max).suffix(suffix).max_decimals(if max - min > 20. { 1 } else { 3 }));
+    ui.end_row();
+}
+
+fn drag<N: egui::emath::Numeric>(ui: &mut Ui, name: &str, v: &mut N, range: std::ops::RangeInclusive<N>, suffix: &str) {
+    ui.label(name);
+    ui.add(DragValue::new(v).range(range).suffix(suffix));
+    ui.end_row();
+}
+
+fn check(ui: &mut Ui, name: &str, v: &mut bool) {
+    ui.label("");
+    ui.checkbox(v, name);
+    ui.end_row();
+}
+
+fn color3(ui: &mut Ui, name: &str, v: &mut [u8; 3]) {
+    ui.label(name);
+    ui.color_edit_button_srgb(v);
+    ui.end_row();
+}
+fn color4(ui: &mut Ui, name: &str, v: &mut [u8; 4]) {
+    ui.label(name);
+    ui.color_edit_button_srgba_unmultiplied(v);
+    ui.end_row();
+}
+
+/// Un texto que recién vale al salir del campo o con Enter: letra por letra reabriría la página cada vez.
+fn lazy_text(ui: &mut Ui, name: &str, v: &mut String, lines: usize) {
+    ui.label(name);
+    let id = ui.id().with(name);
+    let mut t = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| v.clone());
+    let edit = if lines > 1 { egui::TextEdit::multiline(&mut t).desired_rows(lines).code_editor() } else { egui::TextEdit::singleline(&mut t) };
+    let r = ui.add(edit.desired_width(f32::INFINITY));
+    if r.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, t));
+    } else {
+        ui.data_mut(|d| d.remove::<String>(id));
+        if r.lost_focus() {
+            *v = t;
+        }
+    }
+    ui.end_row();
+}
+
+fn names(list: &[String]) -> Vec<(String, String)> {
+    list.iter().map(|n| (n.clone(), n.clone())).collect()
+}
+
+/// Elegir de una lista de (valor, texto). `empty` es lo que se muestra con el valor vacío.
+fn pick(ui: &mut Ui, name: &str, v: &mut String, options: &[(String, String)], empty: &str) {
+    ui.label(name);
+    let shown = options.iter().find(|o| o.0 == *v).map_or(if v.is_empty() { empty } else { v.as_str() }, |o| &o.1).to_string();
+    egui::ComboBox::from_id_salt(name).selected_text(shown).width(280.).truncate().show_ui(ui, |ui| {
+        ui.selectable_value(v, String::new(), empty);
+        for (value, text) in options {
+            ui.selectable_value(v, value.clone(), text);
+        }
+    });
+    ui.end_row();
+}
+
+fn tracks(ui: &mut Ui, bits: &mut u8) {
+    for t in 0..6 {
+        let mut on = *bits >> t & 1 != 0;
+        if ui.toggle_value(&mut on, (t + 1).to_string()).changed() {
+            *bits ^= 1 << t;
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Picker {
+    Folder,
+    File(&'static str, &'static [&'static str]),
+}
+
+const IMAGES: Picker = Picker::File("Imágenes", &["png", "jpg", "jpeg", "bmp", "webp", "gif"]);
+const MEDIA: Picker =
+    Picker::File("Video y audio", &["mp4", "mkv", "mov", "webm", "avi", "flv", "ts", "m4v", "gif", "mp3", "wav", "ogg", "flac", "m4a", "aac", "opus"]);
+
+/// Un campo de ruta con su botón. El explorador se abre en otro hilo: la transmisión y los atajos siguen andando.
+fn path_box(ui: &mut Ui, id: &str, v: &mut String, what: Picker) -> bool {
+    type Slot = Arc<Mutex<Option<String>>>;
+    let id = ui.id().with(id);
+    let slot = ui.data_mut(|d| d.get_temp_mut_or_default::<Slot>(id).clone());
+    let picked = slot.lock().take();
+    let mut changed = picked.is_some();
+    if let Some(p) = picked {
+        *v = p;
+    }
+    changed |= ui.add(egui::TextEdit::singleline(v).desired_width(250.)).changed();
+    if ui.button("Elegir…").clicked() {
+        std::thread::spawn(move || {
+            let d = rfd::FileDialog::new();
+            let p = match what {
+                Picker::Folder => d.pick_folder(),
+                Picker::File(name, ext) => d.add_filter(name, ext).add_filter("Todo", &["*"]).pick_file(),
+            };
+            *slot.lock() = p.map(|p| p.to_string_lossy().into_owned());
+        });
+    }
+    changed
+}
+fn path_row(ui: &mut Ui, name: &str, v: &mut String, what: Picker) {
+    ui.label(name);
+    ui.horizontal(|ui| path_box(ui, name, v, what));
+    ui.end_row();
+}
+
+fn resolution(ui: &mut Ui, name: &str, w: &mut u32, h: &mut u32) {
+    ui.label(name);
+    ui.horizontal(|ui| {
+        ui.add(DragValue::new(w).range(64..=7680));
+        ui.label("×");
+        ui.add(DragValue::new(h).range(64..=4320));
+        egui::ComboBox::from_id_salt(name).selected_text("Comunes").show_ui(ui, |ui| {
+            for (a, b) in [(3840, 2160), (2560, 1440), (1920, 1080), (1600, 900), (1280, 720), (1080, 1920), (2560, 1080), (3440, 1440)] {
+                if ui.selectable_label((*w, *h) == (a, b), format!("{a} × {b}")).clicked() {
+                    (*w, *h) = (a, b);
+                }
+            }
+        });
+    });
+    ui.end_row();
+}
+
+// -------------------------------------------------------------------- formularios
+
+fn kind_form(ui: &mut Ui, k: &mut Kind, l: &Lists, shared: &Arc<Mutex<Lists>>) {
+    match k {
+        Kind::Display { monitor, cursor, hdr } => {
+            pick(ui, "Pantalla", monitor, &l.screens, "La principal");
+            check(ui, "Mostrar el cursor", cursor);
+            check(ui, "La pantalla está en HDR", hdr);
+        }
+        Kind::Window { title, exe, cursor, client } => {
+            ui.label("Ventana");
+            let shown = if exe.is_empty() { "Elegí una ventana".into() } else { format!("{title} — {exe}") };
+            egui::ComboBox::from_id_salt("ventana").selected_text(shown).width(280.).truncate().show_ui(ui, |ui| {
+                for w in &l.windows {
+                    if ui.selectable_label(w.title == *title && w.exe == *exe, format!("{} — {}", w.title, w.exe)).clicked() {
+                        (*title, *exe) = (w.title.clone(), w.exe.clone());
+                    }
+                }
+            });
+            ui.end_row();
+            check(ui, "Mostrar el cursor", cursor);
+            check(ui, "Solo el contenido, sin bordes", client);
+        }
+        Kind::Camera { device, width, height, fps, deinterlace } => {
+            let before = device.clone();
+            pick(ui, "Cámara", device, &names(&l.cameras), "Elegí una cámara");
+            if *device != before {
+                (*width, *height, *fps) = (0, 0, 0);
+            }
+            if !device.is_empty() && l.modes.0 != *device {
+                shared.lock().modes = (device.clone(), vec![]);
+                let (d, shared) = (device.clone(), shared.clone());
+                std::thread::spawn(move || {
+                    let m = video::camera_modes(&d);
+                    let mut l = shared.lock();
+                    if l.modes.0 == d {
+                        l.modes.1 = m;
+                    }
+                });
+            }
+            ui.label("Resolución");
+            let text = |w, h, f| if w == 0 { "La de la cámara".to_string() } else { format!("{w} × {h} a {f} fps") };
+            egui::ComboBox::from_id_salt("modo").selected_text(text(*width, *height, *fps)).show_ui(ui, |ui| {
+                for (w, h, f) in [(0, 0, 0)].iter().chain(&l.modes.1).copied() {
+                    if ui.selectable_label((*width, *height, *fps) == (w, h, f), text(w, h, f)).clicked() {
+                        (*width, *height, *fps) = (w, h, f);
+                    }
+                }
+            });
+            ui.end_row();
+            check(ui, "Desentrelazar", deinterlace);
+        }
+        Kind::Media { path, looped, restart, deinterlace, hw, speed } => {
+            path_row(ui, "Archivo o URL", path, MEDIA);
+            check(ui, "Repetir", looped);
+            check(ui, "Empezar de nuevo cuando la escena sale al aire", restart);
+            check(ui, "Decodificar con la placa de video", hw);
+            check(ui, "Desentrelazar", deinterlace);
+            slider(ui, "Velocidad", speed, (0.25, 2.), "×");
+        }
+        Kind::Image { path } => path_row(ui, "Imagen", path, IMAGES),
+        Kind::Slideshow { paths, seconds, random } => {
+            ui.label("Imágenes");
+            ui.vertical(|ui| {
+                let mut remove = None;
+                for (i, p) in paths.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        if icon_button(ui, '\u{E74D}', "Quitar").clicked() {
+                            remove = Some(i);
+                        }
+                        ui.add(egui::Label::new(p.rsplit(['\\', '/']).next().unwrap_or(p)).truncate());
+                    });
+                }
+                if let Some(i) = remove {
+                    paths.remove(i);
+                }
+                let mut new = String::new();
+                ui.horizontal(|ui| {
+                    if path_box(ui, "nueva", &mut new, IMAGES) && !new.is_empty() {
+                        paths.push(new);
+                    }
+                });
+            });
+            ui.end_row();
+            slider(ui, "Segundos cada una", seconds, (0.5, 120.), "");
+            check(ui, "Al azar", random);
+        }
+        Kind::Color { color, w, h } => {
+            color4(ui, "Color", color);
+            drag(ui, "Ancho", w, 1..=8192, "");
+            drag(ui, "Alto", h, 1..=8192, "");
+        }
+        Kind::Text(t) => {
+            ui.label("Texto");
+            ui.add_enabled(t.file.is_empty(), egui::TextEdit::multiline(&mut t.text).desired_rows(3).desired_width(f32::INFINITY));
+            ui.end_row();
+            path_row(ui, "O leerlo de un archivo", &mut t.file, Picker::File("Texto", &["txt"]));
+            pick(ui, "Letra", &mut t.font, &names(&l.fonts), "Segoe UI");
+            drag(ui, "Tamaño", &mut t.size, 4. ..=800., "");
+            ui.label("");
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut t.bold, "Negrita");
+                ui.checkbox(&mut t.italic, "Cursiva");
+            });
+            ui.end_row();
+            color4(ui, "Color", &mut t.color);
+            color4(ui, "Fondo", &mut t.background);
+            drag(ui, "Contorno", &mut t.outline, 0. ..=40., " px");
+            color4(ui, "Color del contorno", &mut t.outline_color);
+            combo(ui, "Alineación", &mut t.align, Align::ALL, Align::label);
+            drag(ui, "Ancho máximo (0: sin cortar)", &mut t.wrap, 0. ..=8192., " px");
+        }
+        Kind::Browser { url, w, h, css, reload, mute } => {
+            lazy_text(ui, "URL", url, 1);
+            drag(ui, "Ancho", w, 1..=8192, "");
+            drag(ui, "Alto", h, 1..=8192, "");
+            lazy_text(ui, "CSS propio", css, 3);
+            check(ui, "Recargar cuando la escena sale al aire", reload);
+            check(ui, "Sin sonido", mute);
+            ui.label("");
+            ui.colored_label(DIM, "El sonido de la página sale por tus parlantes: entra por «Audio del escritorio».");
+            ui.end_row();
+        }
+        Kind::AudioInput { device } => pick(ui, "Dispositivo", device, &names(&l.inputs), "Predeterminado"),
+        Kind::AudioOutput { device } => pick(ui, "Dispositivo", device, &names(&l.outputs), "Predeterminado"),
+        Kind::AppAudio { exe } => {
+            let mut list: Vec<(String, String)> = l.windows.iter().map(|w| (w.exe.clone(), format!("{} — {}", w.exe, w.title))).collect();
+            list.sort();
+            list.dedup_by(|a, b| a.0 == b.0);
+            pick(ui, "Aplicación", exe, &list, "Elegí una aplicación");
+        }
+        Kind::Scene { .. } => {
+            ui.label("Es otra escena: se edita desde la lista de escenas.");
+        }
+    }
+}
+
+fn transform_form(ui: &mut Ui, it: &mut Item) {
+    let pair = |ui: &mut Ui, name: &str, a: &mut f32, b: &mut f32, speed: f32| {
+        ui.label(name);
+        ui.horizontal(|ui| {
+            ui.add(DragValue::new(a).speed(speed).max_decimals(3));
+            ui.add(DragValue::new(b).speed(speed).max_decimals(3));
+        });
+        ui.end_row();
+    };
+    pair(ui, "Posición (x, y)", &mut it.x, &mut it.y, 1.);
+    if it.bounds == Bounds::None {
+        pair(ui, "Escala (ancho, alto)", &mut it.sx, &mut it.sy, 0.005);
+        for v in [&mut it.sx, &mut it.sy] {
+            if v.abs() < 0.001 {
+                *v = 0.001;
+            }
+        }
+    }
+    slider(ui, "Rotación", &mut it.rot, (0., 360.), "°");
+    combo(ui, "Límites", &mut it.bounds, Bounds::ALL, Bounds::label);
+    if it.bounds != Bounds::None {
+        if it.bw < 1. || it.bh < 1. {
+            (it.bw, it.bh) = (640., 360.);
+        }
+        pair(ui, "Tamaño de los límites", &mut it.bw, &mut it.bh, 1.);
+    }
+    for (i, name) in ["Recortar izquierda", "Recortar arriba", "Recortar derecha", "Recortar abajo"].iter().enumerate() {
+        drag(ui, name, &mut it.crop[i], 0. ..=16384., " px");
+    }
+    combo(ui, "Mezcla", &mut it.blend, Blend::ALL, Blend::label);
+    combo(ui, "Filtro de escala", &mut it.scaling, Scaling::ALL, Scaling::label);
+}
+
+fn transition_form(ui: &mut Ui, t: &mut Transition) {
+    form(ui, "transicion", |ui| {
+        ui.label("Tipo");
+        egui::ComboBox::from_id_salt("tipo").selected_text(t.kind.label()).show_ui(ui, |ui| {
+            for k in TransitionKind::all() {
+                let same = k.label() == t.kind.label();
+                if ui.selectable_label(same, k.label()).clicked() && !same {
+                    t.kind = k;
+                }
+            }
+        });
+        ui.end_row();
+        if !matches!(t.kind, TransitionKind::Cut | TransitionKind::Stinger { .. }) {
+            drag(ui, "Duración", &mut t.ms, 50..=20000, " ms");
+        }
+        match &mut t.kind {
+            TransitionKind::Cut | TransitionKind::Fade => {}
+            TransitionKind::Swipe { dir, swipe_in } => {
+                combo(ui, "Dirección", dir, Direction::ALL, Direction::label);
+                check(ui, "Entra la escena nueva en vez de salir la vieja", swipe_in);
+            }
+            TransitionKind::Slide { dir } => combo(ui, "Dirección", dir, Direction::ALL, Direction::label),
+            TransitionKind::FadeColor { color, peak } => {
+                color3(ui, "Color", color);
+                slider(ui, "Punto del color", peak, (0., 1.), "");
+            }
+            TransitionKind::LumaWipe { wipe, image, invert, softness } => {
+                combo(ui, "Forma", wipe, Wipe::ALL, Wipe::label);
+                path_row(ui, "O una imagen propia", image, IMAGES);
+                check(ui, "Invertir", invert);
+                slider(ui, "Suavidad", softness, (0., 1.), "");
+            }
+            TransitionKind::Stinger { path, point_ms, matte, invert_matte } => {
+                path_row(ui, "Video", path, MEDIA);
+                drag(ui, "Cambiar de escena a los", point_ms, 0..=30000, " ms");
+                combo(ui, "Pista mate", matte, Matte::ALL, Matte::label);
+                if *matte != Matte::Off {
+                    check(ui, "Invertir el mate", invert_matte);
+                }
+            }
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn filter_list<T: Clone>(
+    ui: &mut Ui, title: &str, list: &mut Vec<Filter<T>>, all: Vec<T>, label: fn(&T) -> &'static str, next_id: &mut Id, sel: &mut Id,
+    params: impl FnOnce(&mut Ui, &mut Filter<T>),
+) {
+    ui.horizontal(|ui| {
+        ui.strong(title);
+        ui.menu_button("Agregar", |ui| {
+            for fx in &all {
+                if ui.button(label(fx)).clicked() {
+                    *sel = *next_id;
+                    *next_id += 1;
+                    list.push(Filter { id: *sel, name: label(fx).into(), enabled: true, fx: fx.clone() });
+                }
+            }
+        });
+    });
+    if list.is_empty() {
+        ui.colored_label(DIM, "Sin filtros.");
+    }
+    let (mut remove, mut swap) = (None, None);
+    let n = list.len();
+    for (i, f) in list.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut f.enabled, "").on_hover_text("Prender o apagar");
+            if ui.selectable_label(f.id == *sel, &f.name).clicked() {
+                *sel = f.id;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if icon_button(ui, '\u{E74D}', "Borrar").clicked() {
+                    remove = Some(i);
+                }
+                if i + 1 < n && icon_button(ui, '\u{E70D}', "Aplicar después").clicked() {
+                    swap = Some((i, i + 1));
+                }
+                if i > 0 && icon_button(ui, '\u{E70E}', "Aplicar antes").clicked() {
+                    swap = Some((i, i - 1));
+                }
+            });
+        });
+    }
+    if let Some((a, b)) = swap {
+        list.swap(a, b);
+    }
+    if let Some(i) = remove {
+        list.remove(i);
+    }
+    if let Some(f) = list.iter_mut().find(|f| f.id == *sel) {
+        ui.add_space(6.);
+        ui.push_id(f.id, |ui| {
+            ui.horizontal(|ui| {
+                ui.colored_label(ACCENT, label(&f.fx));
+                ui.add(egui::TextEdit::singleline(&mut f.name).desired_width(180.)).on_hover_text("Nombre");
+                if ui.button("Restablecer").clicked()
+                    && let Some(d) = all.iter().find(|d| label(d) == label(&f.fx))
+                {
+                    f.fx = d.clone();
+                }
+            });
+            form(ui, "parametros", |ui| params(ui, f));
+        });
+    }
+    ui.separator();
+}
+
+fn video_fx(ui: &mut Ui, fx: &mut VideoFx) {
+    use VideoFx::*;
+    let key_color = |ui: &mut Ui, key: &mut KeyColor, color: &mut [u8; 3]| {
+        combo(ui, "Color clave", key, KeyColor::ALL, KeyColor::label);
+        match key {
+            KeyColor::Green => *color = [0, 255, 0],
+            KeyColor::Blue => *color = [0, 0, 255],
+            KeyColor::Magenta => *color = [255, 0, 255],
+            KeyColor::Red => *color = [255, 0, 0],
+            KeyColor::Custom => color3(ui, "Color", color),
+        }
+    };
+    let key_extras = |ui: &mut Ui, opacity: &mut f32, contrast: &mut f32, brightness: &mut f32, gamma: &mut f32| {
+        slider(ui, "Opacidad", opacity, (0., 1.), "");
+        slider(ui, "Contraste", contrast, (-4., 4.), "");
+        slider(ui, "Brillo", brightness, (-1., 1.), "");
+        slider(ui, "Gamma", gamma, (-1., 1.), "");
+    };
+    match fx {
+        ColorCorrection { gamma, contrast, brightness, saturation, hue, opacity, mul, add } => {
+            slider(ui, "Gamma", gamma, (-3., 3.), "");
+            slider(ui, "Contraste", contrast, (-4., 4.), "");
+            slider(ui, "Brillo", brightness, (-1., 1.), "");
+            slider(ui, "Saturación", saturation, (-1., 5.), "");
+            slider(ui, "Cambio de matiz", hue, (-180., 180.), "°");
+            slider(ui, "Opacidad", opacity, (0., 1.), "");
+            color3(ui, "Multiplicar color", mul);
+            color3(ui, "Sumar color", add);
+        }
+        Lut { path, amount } => {
+            path_row(ui, "Archivo LUT", path, Picker::File("LUT", &["cube", "png"]));
+            slider(ui, "Cantidad", amount, (0., 1.), "");
+        }
+        Mask { kind, path, color, opacity, stretch } => {
+            combo(ui, "Tipo", kind, MaskType::ALL, MaskType::label);
+            path_row(ui, "Imagen", path, IMAGES);
+            color3(ui, "Color", color);
+            slider(ui, "Opacidad", opacity, (0., 1.), "");
+            check(ui, "Estirar la imagen", stretch);
+        }
+        Crop { relative, l, t, r, b } => {
+            check(ui, "Relativo a los bordes", relative);
+            let names = if *relative { ["Izquierda", "Arriba", "Derecha", "Abajo"] } else { ["X", "Y", "Ancho", "Alto"] };
+            for (n, v) in names.into_iter().zip([l, t, r, b]) {
+                drag(ui, n, v, -8192..=8192, " px");
+            }
+        }
+        Scroll { x, y, looped, w, h } => {
+            slider(ui, "Velocidad horizontal", x, (-500., 500.), " px/s");
+            slider(ui, "Velocidad vertical", y, (-500., 500.), " px/s");
+            check(ui, "En bucle", looped);
+            drag(ui, "Ancho (0: el de la fuente)", w, 0..=8192, " px");
+            drag(ui, "Alto (0: el de la fuente)", h, 0..=8192, " px");
+        }
+        ChromaKey { key, color, similarity, smoothness, spill, opacity, contrast, brightness, gamma } => {
+            key_color(ui, key, color);
+            slider(ui, "Similitud", similarity, (1., 1000.), "");
+            slider(ui, "Suavidad", smoothness, (1., 1000.), "");
+            slider(ui, "Reducir el reflejo del color", spill, (1., 1000.), "");
+            key_extras(ui, opacity, contrast, brightness, gamma);
+        }
+        ColorKey { key, color, similarity, smoothness, opacity, contrast, brightness, gamma } => {
+            key_color(ui, key, color);
+            slider(ui, "Similitud", similarity, (1., 1000.), "");
+            slider(ui, "Suavidad", smoothness, (1., 1000.), "");
+            key_extras(ui, opacity, contrast, brightness, gamma);
+        }
+        LumaKey { max, max_smooth, min, min_smooth } => {
+            slider(ui, "Luma máxima", max, (0., 1.), "");
+            slider(ui, "Suavidad de la máxima", max_smooth, (0., 1.), "");
+            slider(ui, "Luma mínima", min, (0., 1.), "");
+            slider(ui, "Suavidad de la mínima", min_smooth, (0., 1.), "");
+        }
+        Sharpen { amount } => slider(ui, "Nitidez", amount, (0., 1.), ""),
+        Scale { w, h, scaling, undistort } => {
+            resolution(ui, "Resolución", w, h);
+            combo(ui, "Filtro de escala", scaling, Scaling::ALL, Scaling::label);
+            check(ui, "No deformar el centro (ultraancho)", undistort);
+        }
+        RenderDelay { ms } | VideoDelay { ms } => {
+            ui.label("Retraso");
+            ui.add(Slider::new(ms, 0..=crate::filters::MAX_DELAY_MS).suffix(" ms"));
+            ui.end_row();
+        }
+        HdrTonemap { kind, sdr_white, hdr_max } => {
+            combo(ui, "Método", kind, Tonemap::ALL, Tonemap::label);
+            slider(ui, "Blanco SDR", sdr_white, (80., 480.), " nits");
+            slider(ui, "Máximo HDR", hdr_max, (400., 10000.), " nits");
+        }
+    }
+}
+
+/// Devuelve si pidió abrir la ventana del VST.
+fn audio_fx(ui: &mut Ui, fx: &mut AudioFx, others: &[(Id, String)]) -> bool {
+    use AudioFx::*;
+    let times = |ui: &mut Ui, attack: &mut f32, release: &mut f32, gain: &mut f32| {
+        slider(ui, "Ataque", attack, (1., 500.), " ms");
+        slider(ui, "Liberación", release, (1., 1000.), " ms");
+        slider(ui, "Ganancia de salida", gain, (-32., 32.), " dB");
+    };
+    match fx {
+        Gain { db } => slider(ui, "Ganancia", db, (-30., 30.), " dB"),
+        NoiseSuppress | Invert => {
+            ui.colored_label(DIM, "No tiene nada para ajustar.");
+        }
+        NoiseGate { open, close, attack, hold, release } => {
+            slider(ui, "Umbral de cierre", close, (-96., 0.), " dB");
+            slider(ui, "Umbral de apertura", open, (-96., 0.), " dB");
+            slider(ui, "Ataque", attack, (0., 10000.), " ms");
+            slider(ui, "Espera", hold, (0., 10000.), " ms");
+            slider(ui, "Liberación", release, (0., 10000.), " ms");
+        }
+        Compressor { ratio, threshold, attack, release, gain, sidechain } => {
+            slider(ui, "Proporción", ratio, (1., 32.), ":1");
+            slider(ui, "Umbral", threshold, (-60., 0.), " dB");
+            times(ui, attack, release, gain);
+            ui.label("Bajar cuando suena");
+            let name = |id: Id| others.iter().find(|o| o.0 == id).map_or("Ninguna (la propia)", |o| &o.1);
+            egui::ComboBox::from_id_salt("sidechain").selected_text(name(*sidechain)).show_ui(ui, |ui| {
+                ui.selectable_value(sidechain, 0, "Ninguna (la propia)");
+                for (id, n) in others {
+                    ui.selectable_value(sidechain, *id, n);
+                }
+            });
+            ui.end_row();
+        }
+        Limiter { threshold, release } => {
+            slider(ui, "Umbral", threshold, (-60., 0.), " dB");
+            slider(ui, "Liberación", release, (1., 1000.), " ms");
+        }
+        Expander { ratio, threshold, attack, release, gain, detector } => {
+            slider(ui, "Proporción", ratio, (1., 20.), ":1");
+            slider(ui, "Umbral", threshold, (-60., 0.), " dB");
+            times(ui, attack, release, gain);
+            combo(ui, "Detección", detector, Detector::ALL, Detector::label);
+        }
+        Upward { ratio, threshold, attack, release, gain, detector, knee } => {
+            slider(ui, "Proporción", ratio, (0., 1.), "");
+            slider(ui, "Umbral", threshold, (-60., 0.), " dB");
+            times(ui, attack, release, gain);
+            slider(ui, "Curva suave", knee, (0., 20.), " dB");
+            combo(ui, "Detección", detector, Detector::ALL, Detector::label);
+        }
+        Eq3 { low, mid, high } => {
+            slider(ui, "Agudos", high, (-20., 20.), " dB");
+            slider(ui, "Medios", mid, (-20., 20.), " dB");
+            slider(ui, "Graves", low, (-20., 20.), " dB");
+        }
+        Vst { path, state } => {
+            let before = path.clone();
+            path_row(ui, "Plugin", path, Picker::File("VST 2 de 64 bits", &["dll"]));
+            if *path != before {
+                state.clear(); // lo guardado era de otro plugin
+            }
+            ui.label("");
+            let open = ui.add_enabled(!path.is_empty(), egui::Button::new("Abrir su ventana")).clicked();
+            ui.end_row();
+            return open;
+        }
+    }
+    false
+}
