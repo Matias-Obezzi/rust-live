@@ -8,6 +8,8 @@ mod dsp;
 mod engine;
 mod filters;
 mod gpu;
+mod guardian;
+mod kit;
 mod model;
 mod obsws;
 mod output;
@@ -142,9 +144,14 @@ pub fn log_once(text: &str) {
 fn main() {
     std::panic::set_hook(Box::new(|i| log(&format!("Error interno: {i}"))));
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let has = |a: &str| args.iter().any(|x| x == a);
     let role = args.first().map_or("", String::as_str);
+    if matches!(role, "" | "--adoptar") {
+        return guardian::main(args.get(1).and_then(|p| p.parse().ok()));
+    }
     win::die_with_me();
     match role {
+        "--nucleo" => kit::core::main(has("--recuperado")),
         "--vst" => vst::main(args.get(1).map_or("", String::as_str)),
         _ => log(&format!("Opción desconocida: {role}")),
     }
