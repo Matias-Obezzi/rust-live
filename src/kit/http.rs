@@ -89,7 +89,10 @@ pub fn answer(c: TcpStream, f: &dyn Fn(&mut Request) -> Reply) -> std::io::Resul
     c.set_read_timeout(Some(Duration::from_secs(30)))?;
     c.set_write_timeout(Some(Duration::from_secs(30)))?;
     let mut out = c.try_clone()?;
-    let Some(mut q) = parse(c) else { return out.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n") };
+    let Some(mut q) = parse(c) else {
+        out.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")?;
+        return close(out);
+    };
     let r = crate::safe::catch(|| f(&mut q)).unwrap_or_else(|| Reply { code: 500, ..Reply::error("Error interno: quedó en el log.") });
     let reason = match r.code {
         200 => "OK",
@@ -106,8 +109,15 @@ pub fn answer(c: TcpStream, f: &dyn Fn(&mut Request) -> Reply) -> std::io::Resul
     head += "\r\n";
     out.write_all(head.as_bytes())?;
     out.write_all(&r.body)?;
-    // cerrar con algo sin leer hace que Windows tire la respuesta: se termina de leer lo que quede, con un tope
-    let _ = std::io::copy(&mut (&mut q.body).take(1 << 20), &mut std::io::sink());
+    close(out)
+}
+
+/// Cerrar de golpe hace que Windows a veces tire la respuesta: se avisa que terminó y se lee lo que quede, con un tope,
+/// hasta que cierre el otro lado.
+fn close(c: TcpStream) -> std::io::Result<()> {
+    c.shutdown(std::net::Shutdown::Write)?;
+    c.set_read_timeout(Some(Duration::from_millis(500)))?;
+    let _ = std::io::copy(&mut c.take(1 << 20), &mut std::io::sink());
     Ok(())
 }
 
