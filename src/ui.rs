@@ -48,7 +48,7 @@ pub fn icon_button(ui: &mut Ui, c: char, help: &str) -> egui::Response {
 pub fn help_button() -> egui::Button<'static> {
     egui::Button::new(icon('\u{E897}')).frame(false)
 }
-fn bold(t: &str) -> RichText {
+pub fn bold(t: &str) -> RichText {
     RichText::new(t).family(FontFamily::Name("bold".into()))
 }
 

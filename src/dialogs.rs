@@ -1,6 +1,6 @@
 //! Las ventanitas: propiedades, filtros, transformación, audio avanzado, transición y ajustes.
 use crate::model::*;
-use crate::ui::{ACCENT, App, Capture, Tab, DIM, RED, help_button, icon_button, reorder, shift};
+use crate::ui::{ACCENT, App, bold, Capture, Tab, DIM, RED, help_button, icon_button, reorder, shift};
 use crate::panes::Pane;
 use crate::{audio, kit, obsws, text, video, win};
 use egui::{Color32, DragValue, Grid, RichText, ScrollArea, Slider, Ui};
@@ -141,7 +141,7 @@ impl App {
                 done = self.dialog_body(ui, &mut d);
             });
         self.dialog_layer = shown.map(|r| r.response.layer_id);
-        let escape = !ctx.egui_wants_keyboard_input() && self.capture.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let escape = !ctx.egui_wants_keyboard_input() && self.capture.is_none() && ctx.memory(|m| m.top_modal_layer().is_none()) && ctx.input(|i| i.key_pressed(egui::Key::Escape));
         if !open || done || escape {
             self.capture = None;
         } else if self.dialog.is_none() {
@@ -319,7 +319,7 @@ impl App {
     }
 
     fn settings(&mut self, ui: &mut Ui, tab: &mut &'static str) {
-        egui::Panel::left("secciones").resizable(false).default_size(172.).frame(egui::Frame::new().inner_margin(egui::Margin { right: 10, ..Default::default() })).show(ui, |ui| {
+        egui::Panel::left("secciones").resizable(false).exact_size(200.).frame(egui::Frame::new().inner_margin(egui::Margin { right: 10, ..Default::default() })).show(ui, |ui| {
             ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
                 for (name, url) in SECTIONS {
                     let r = ui.add(egui::Button::selectable(*tab == name, name).min_size(egui::vec2(0., 28.)));
@@ -327,10 +327,14 @@ impl App {
                         (*tab, self.page_url) = (name, url.into());
                         self.capture = None;
                     }
-                    if *tab == name && !url.is_empty() {
+                    if *tab == name {
                         let at = egui::Rect::from_min_max(r.rect.right_top() - egui::vec2(28., 0.), r.rect.right_bottom());
                         if ui.put(at, help_button()).on_hover_text("Cómo se usa").clicked() {
-                            self.page_dock.help();
+                            if url.is_empty() {
+                                ui.data_mut(|d| _ = d.insert_temp(help_id(), name));
+                            } else {
+                                self.page_dock.help();
+                            }
                         }
                     }
                 }
@@ -340,8 +344,12 @@ impl App {
             if SECTIONS.iter().any(|s| s.0 == *tab && !s.1.is_empty()) {
                 return self.page(ui);
             }
-            ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.section(ui, tab));
+            page_style(ui);
+            // mismos márgenes que las páginas del panel
+            let margin = egui::Margin { left: 12, right: 22, top: 12, bottom: 12 };
+            ScrollArea::vertical().id_salt(*tab).auto_shrink(false).show(ui, |ui| egui::Frame::new().inner_margin(margin).show(ui, |ui| self.section(ui, tab)));
         });
+        help(ui.ctx());
     }
 
     fn section(&mut self, ui: &mut Ui, tab: &str) {
@@ -350,109 +358,123 @@ impl App {
         match tab {
             "Transmisión" => {
                 if busy {
-                    ui.colored_label(DIM, "Los cambios valen desde la próxima transmisión.");
+                    notice(ui, "Los cambios valen desde la próxima transmisión.");
                 }
-                form(ui, "transmision", |ui| {
-                    ui.label("Mandar a");
-                    ui.vertical(|ui| {
-                        ui.radio_value(&mut s.stream.via_kit, true, "Mis plataformas (varias a la vez y con delay)");
-                        ui.radio_value(&mut s.stream.via_kit, false, "Un servidor directo (sin delay)");
-                    });
-                    ui.end_row();
+                card(ui, "Destino", "A dónde sale lo que transmitís.", |ui| {
+                    ui.radio_value(&mut s.stream.via_kit, true, "Mis plataformas (varias a la vez y con delay)");
+                    ui.radio_value(&mut s.stream.via_kit, false, "Un servidor directo (sin delay)");
                     if !s.stream.via_kit {
-                        ui.label("Servidor");
-                        ui.add(egui::TextEdit::singleline(&mut s.stream.url).hint_text("rtmp://…").desired_width(f32::INFINITY));
-                        ui.end_row();
-                        ui.label("Clave");
-                        ui.add(egui::TextEdit::singleline(&mut s.stream.key).password(true).desired_width(f32::INFINITY));
-                        ui.end_row();
+                        ui.columns(2, |c| {
+                            field(&mut c[0], "Servidor", |ui| text_box(ui, &mut s.stream.url, ui.available_width(), |t| t.hint_text("rtmp://…")));
+                            field(&mut c[1], "Clave", |ui| text_box(ui, &mut s.stream.key, ui.available_width(), |t| t.password(true)));
+                        });
                     }
+                });
+                card(ui, "Calidad", "Más bitrate se ve mejor y pide más subida. El de cada plataforma se cambia en Bitrate.", |ui| {
                     let h264 = [Encoder::Auto, Encoder::NvH264, Encoder::X264, Encoder::QsvH264, Encoder::AmfH264];
-                    combo(ui, "Codificador", &mut s.stream.encoder, &h264, Encoder::label);
-                    drag(ui, "Bitrate de video", &mut s.stream.kbps, 500..=50000, " kbps");
-                    drag(ui, "Bitrate de audio", &mut s.stream.audio_kbps, 64..=320, " kbps");
-                    drag(ui, "Pista de audio", &mut s.stream.track, 1..=6, "");
-                    ui.label("Pista VOD de Twitch");
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut s.stream.vod, "Mandar aparte la pista").on_hover_text("Para que la música suene en vivo pero no quede en el VOD.");
-                        ui.add_enabled(s.stream.vod, DragValue::new(&mut s.stream.vod_track).range(1..=6));
+                    field(ui, "Codificador", |ui| combo_in(ui, "codificador", &mut s.stream.encoder, &h264, Encoder::label));
+                    ui.columns(2, |c| {
+                        number(&mut c[0], "Bitrate de video", &mut s.stream.kbps, 500..=50000, " kbps");
+                        number(&mut c[1], "Bitrate de audio", &mut s.stream.audio_kbps, 64..=320, " kbps");
                     });
-                    ui.end_row();
+                });
+                card(ui, "Audio", "Qué pista del mezclador se escucha. La del VOD sirve para que la música suene en vivo pero no quede grabada en Twitch.", |ui| {
+                    ui.columns(2, |c| {
+                        number(&mut c[0], "Pista en vivo", &mut s.stream.track, 1..=6, "");
+                        c[1].add_enabled_ui(s.stream.vod, |ui| number(ui, "Pista del VOD de Twitch", &mut s.stream.vod_track, 1..=6, ""));
+                    });
+                    ui.checkbox(&mut s.stream.vod, "Mandar aparte la pista del VOD");
                 });
             }
-            "Grabación" => form(ui, "grabacion", |ui| {
-                ui.label("Carpeta");
-                ui.horizontal(|ui| {
-                    let mut dir = s.record.dir.display().to_string();
-                    if path_box(ui, "carpeta", &mut dir, Picker::Folder) {
-                        s.record.dir = PathBuf::from(dir);
-                    }
+            "Grabación" => {
+                card(ui, "Archivo", "Dónde queda cada grabación y con qué pistas de audio.", |ui| {
+                    field(ui, "Carpeta", |ui| {
+                        ui.horizontal(|ui| {
+                            let mut dir = s.record.dir.display().to_string();
+                            if path_box(ui, "carpeta", &mut dir, Picker::Folder, ui.available_width() - 100.) {
+                                s.record.dir = PathBuf::from(dir);
+                            }
+                        })
+                    });
+                    ui.columns(2, |c| {
+                        field(&mut c[0], "Formato", |ui| combo_in(ui, "formato", &mut s.record.container, Container::ALL, Container::label));
+                        field(&mut c[1], "Pistas", |ui| ui.horizontal(|ui| tracks(ui, &mut s.record.tracks)));
+                    });
                 });
-                ui.end_row();
-                combo(ui, "Formato", &mut s.record.container, Container::ALL, Container::label);
-                combo(ui, "Codificador", &mut s.record.encoder, Encoder::ALL, Encoder::label);
-                ui.label("Calidad");
-                ui.add(Slider::new(&mut s.record.quality, 12..=34)).on_hover_text("Más bajo se ve mejor y pesa más.");
-                ui.end_row();
-                drag(ui, "Bitrate de audio", &mut s.record.audio_kbps, 64..=320, " kbps");
-                ui.label("Pistas");
-                ui.horizontal(|ui| tracks(ui, &mut s.record.tracks));
-                ui.end_row();
-                drag(ui, "Repetición: los últimos", &mut s.replay_seconds, 5..=600, " s");
-            }),
+                card(ui, "Calidad", "Un número de calidad más bajo se ve mejor y pesa más.", |ui| {
+                    field(ui, "Codificador", |ui| combo_in(ui, "codificador", &mut s.record.encoder, Encoder::ALL, Encoder::label));
+                    ui.columns(2, |c| {
+                        field(&mut c[0], "Calidad", |ui| {
+                            ui.spacing_mut().slider_width = ui.available_width() - 70.;
+                            ui.add(Slider::new(&mut s.record.quality, 12..=34))
+                        });
+                        number(&mut c[1], "Bitrate de audio", &mut s.record.audio_kbps, 64..=320, " kbps");
+                    });
+                });
+                card(ui, "Repetición", "Con la repetición prendida, guardás lo que acaba de pasar.", |ui| {
+                    number(ui, "Cuánto guarda", &mut s.replay_seconds, 5..=600, " s");
+                });
+            }
             "Video" => {
                 if busy {
-                    ui.colored_label(DIM, "Para cambiar esto, primero cortá la transmisión, la grabación y la repetición.");
+                    notice(ui, "Para cambiar esto, primero cortá la transmisión, la grabación y la repetición.");
                 }
                 ui.add_enabled_ui(!busy, |ui| {
-                    form(ui, "video", |ui| {
-                        resolution(ui, "Lienzo", &mut s.width, &mut s.height);
-                        resolution(ui, "Salida", &mut s.out_width, &mut s.out_height);
-                        (s.out_width, s.out_height) = (s.out_width & !1, s.out_height & !1); // NV12 pide medidas pares
-                        combo(ui, "Filtro para achicar", &mut s.scaling, Scaling::ALL, Scaling::label);
-                        ui.label("Cuadros por segundo");
-                        egui::ComboBox::from_id_salt("fps").selected_text(s.fps.to_string()).show_ui(ui, |ui| {
-                            for f in [24, 25, 30, 48, 50, 60, 120, 144] {
-                                ui.selectable_value(&mut s.fps, f, f.to_string());
-                            }
+                    card(ui, "Resolución", "El lienzo es donde armás las escenas. La salida es lo que se transmite y se graba.", |ui| {
+                        ui.columns(2, |c| {
+                            field(&mut c[0], "Lienzo", |ui| size_box(ui, "Lienzo", &mut s.width, &mut s.height));
+                            field(&mut c[1], "Salida", |ui| size_box(ui, "Salida", &mut s.out_width, &mut s.out_height));
                         });
-                        ui.end_row();
+                        (s.out_width, s.out_height) = (s.out_width & !1, s.out_height & !1); // NV12 pide medidas pares
+                    });
+                    card(ui, "Imagen", "El filtro se usa cuando la salida es más chica que el lienzo.", |ui| {
+                        ui.columns(2, |c| {
+                            field(&mut c[0], "Cuadros por segundo", |ui| {
+                                egui::ComboBox::from_id_salt("fps").selected_text(s.fps.to_string()).show_ui(ui, |ui| {
+                                    for f in [24, 25, 30, 48, 50, 60, 120, 144] {
+                                        ui.selectable_value(&mut s.fps, f, f.to_string());
+                                    }
+                                })
+                            });
+                            field(&mut c[1], "Filtro para achicar", |ui| combo_in(ui, "filtro", &mut s.scaling, Scaling::ALL, Scaling::label));
+                        });
                     });
                 });
             }
             "Atajos" => self.hotkey_list(ui),
             _ => {
-                if ui.button("Traer escenas de OBS…").clicked() {
-                    self.dialog = Some(Dialog::Obs(crate::obs::collections(), None));
-                }
-                ui.separator();
-                form(ui, "kit", |ui| {
-                    check(ui, "Plataformas, delay, bot y chat", &mut s.kit.enabled);
-                    path_row(ui, "Carpeta de datos", &mut s.kit.data, Picker::Folder);
+                card(ui, "Escenas de OBS", "Trae tus escenas, fuentes, filtros y audio. Las que ya tenés acá se quedan, y en OBS no se cambia nada.", |ui| {
+                    if action(ui, "Traer escenas de OBS…").clicked() {
+                        self.dialog = Some(Dialog::Obs(crate::obs::collections(), None));
+                    }
                 });
-                ui.colored_label(
-                    DIM,
-                    "Sin eso queda solo el estudio, transmitiendo directo a un servidor. Carpeta vacía: una propia. Los cambios de acá valen al volver a abrir Rust Live.",
-                );
-                if ui.button("Traer los datos de Stream Kit…").on_hover_text("Copia sus cuentas, plataformas, pantallas y videos acá. Elegí su carpeta «datos».").clicked() {
-                    let sh = self.sh.clone();
-                    std::thread::spawn(move || {
-                        let Some(dir) = rfd::FileDialog::new().set_title("Carpeta «datos» de Stream Kit").pick_folder() else { return };
-                        let r = kit::call("nucleo", "POST", "/nucleo/importar", &serde_json::json!({ "carpeta": dir }));
-                        sh.send(match r {
-                            Ok(_) => crate::Cmd::Info("Datos traídos. Cerrá Stream Kit: con la misma cuenta de Kick en los dos, uno desconecta al otro.".into()),
-                            Err(e) => crate::Cmd::Error(format!("No se pudieron traer los datos: {e}")),
+                card(ui, "Plataformas, delay, bot y chat", "Apagado queda solo el estudio, transmitiendo directo a un servidor. Estos cambios valen al volver a abrir Rust Live.", |ui| {
+                    ui.checkbox(&mut s.kit.enabled, "Prendido");
+                    field(ui, "Carpeta de datos (vacía: una propia)", |ui| ui.horizontal(|ui| path_box(ui, "datos", &mut s.kit.data, Picker::Folder, ui.available_width() - 100.)));
+                    ui.add_space(4.);
+                    ui.colored_label(DIM, "¿Venís de Stream Kit? Copiá sus cuentas, plataformas, pantallas y videos: elegí su carpeta «datos».");
+                    if action(ui, "Traer los datos de Stream Kit…").clicked() {
+                        let sh = self.sh.clone();
+                        std::thread::spawn(move || {
+                            let Some(dir) = rfd::FileDialog::new().set_title("Carpeta «datos» de Stream Kit").pick_folder() else { return };
+                            let r = kit::call("nucleo", "POST", "/nucleo/importar", &serde_json::json!({ "carpeta": dir }));
+                            sh.send(match r {
+                                Ok(_) => crate::Cmd::Info("Datos traídos. Cerrá Stream Kit: con la misma cuenta de Kick en los dos, uno desconecta al otro.".into()),
+                                Err(e) => crate::Cmd::Error(format!("No se pudieron traer los datos: {e}")),
+                            });
+                        });
+                    }
+                });
+                card(ui, "Control desde otras apps", "Para un Stream Deck u otra app hecha para OBS (obs-websocket): pegá esta dirección y la contraseña.", |ui| {
+                    let (port, password) = obsws::config();
+                    ui.horizontal(|ui| {
+                        ui.label(format!("ws://127.0.0.1:{port}"));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if action(ui, "Copiar contraseña").clicked() {
+                                ui.ctx().copy_text(password);
+                            }
                         });
                     });
-                }
-                ui.separator();
-                let (port, password) = obsws::config();
-                ui.label("Para conectar un Stream Deck u otra app hecha para OBS (obs-websocket):");
-                ui.horizontal(|ui| {
-                    ui.label(format!("ws://127.0.0.1:{port}"));
-                    if ui.button("Copiar contraseña").clicked() {
-                        ui.ctx().copy_text(password);
-                    }
                 });
             }
         }
@@ -460,7 +482,7 @@ impl App {
 
     fn hotkey_list(&mut self, ui: &mut Ui) {
         use Action::*;
-        let mut all: Vec<(Action, String)> = [
+        let main: Vec<(Action, String)> = [
             (ToggleStream, "Transmitir / cortar"),
             (ToggleRecord, "Grabar / parar"),
             (TogglePause, "Pausar la grabación"),
@@ -474,18 +496,26 @@ impl App {
         ]
         .map(|(a, t)| (a, t.to_string()))
         .into();
-        all.extend(self.p.scenes.iter().map(|s| (Scene(s.id), format!("Ir a la escena {}", s.name))));
-        all.extend(self.p.sources.iter().filter(|s| s.kind.has_audio()).map(|s| (ToggleMute(s.id), format!("Silenciar {}", s.name))));
+        let scenes = self.p.scenes.iter().map(|s| (Scene(s.id), s.name.clone())).collect();
+        let mute = self.p.sources.iter().filter(|s| s.kind.has_audio()).map(|s| (ToggleMute(s.id), s.name.clone())).collect();
+        let mut items = vec![];
         for s in &self.p.scenes {
             for i in &s.items {
                 let name = self.p.source(i.source).map_or("", |s| &s.name);
-                all.push((ToggleItem(s.id, i.id), format!("Mostrar / ocultar {name} en {}", s.name)));
+                items.push((ToggleItem(s.id, i.id), format!("{name} en {}", s.name)));
             }
         }
-        ui.colored_label(DIM, "Andan aunque estés en otro programa. Escape quita el atajo.");
-        form(ui, "atajos", |ui| {
-            for (a, t) in all {
-                ui.label(t);
+        let groups = [
+            ("Transmisión y grabación", "Andan aunque estés en otro programa. Escape quita el atajo.", main),
+            ("Ir a una escena", "", scenes),
+            ("Silenciar", "", mute),
+            ("Mostrar u ocultar", "", items),
+        ];
+        for (title, about, list) in groups.into_iter().filter(|g: &(_, _, Vec<_>)| !g.2.is_empty()) {
+            card(ui, title, about, |ui| for (n, (a, t)) in list.into_iter().enumerate() {
+                if n > 0 {
+                    ui.separator();
+                }
                 let key = self.p.settings.hotkeys.iter().find(|h| h.action == a);
                 let waiting = matches!(&self.capture, Some((Capture::Hotkey(x), _)) if *x == a);
                 let text = match key {
@@ -493,12 +523,138 @@ impl App {
                     Some(h) => h.keys.iter().map(|k| win::key_name(*k)).collect::<Vec<_>>().join(" + "),
                     None => "Asignar".into(),
                 };
-                if ui.add(egui::Button::new(text).selected(waiting)).clicked() {
-                    self.capture = Some((Capture::Hotkey(a), vec![]));
-                }
-                ui.end_row();
-            }
-        });
+                ui.horizontal(|ui| {
+                    ui.label(t);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add(egui::Button::new(bold(&text)).fill(if waiting { ACCENT } else { BACK }).min_size(egui::vec2(110., 0.))).clicked() {
+                            self.capture = Some((Capture::Hotkey(a), vec![]));
+                        }
+                    });
+                });
+            });
+        }
+    }
+}
+
+// -------------------------------------------------------------------- ajustes: las mismas tarjetas y campos que las páginas del panel
+
+const CARD: Color32 = Color32::from_rgb(0x20, 0x20, 0x2a);
+const BACK: Color32 = Color32::from_rgb(0x18, 0x18, 0x20);
+const EDGE: Color32 = Color32::from_rgb(0x2b, 0x2e, 0x38);
+
+fn page_style(ui: &mut Ui) {
+    let s = ui.style_mut();
+    s.spacing.item_spacing = egui::vec2(12., 8.);
+    s.spacing.button_padding = egui::vec2(12., 6.);
+    s.spacing.interact_size.y = 36.;
+    s.spacing.icon_width = 18.;
+    for t in [egui::TextStyle::Body, egui::TextStyle::Button] {
+        s.text_styles.insert(t, egui::FontId::proportional(14.));
+    }
+    let field = Color32::from_rgb(0x25, 0x29, 0x33);
+    s.visuals.extreme_bg_color = field;
+    s.visuals.widgets.noninteractive.bg_stroke.color = EDGE;
+    let w = &mut s.visuals.widgets;
+    for (w, edge) in [(&mut w.inactive, Color32::from_rgb(0x38, 0x3c, 0x49)), (&mut w.open, ACCENT), (&mut w.hovered, Color32::from_rgb(0x4a, 0x4e, 0x5c))] {
+        (w.bg_fill, w.weak_bg_fill, w.bg_stroke) = (field, field, egui::Stroke::new(1., edge));
+        w.corner_radius = 10.into();
+    }
+    w.active.corner_radius = 10.into();
+}
+
+fn card(ui: &mut Ui, title: &str, about: &str, add: impl FnOnce(&mut Ui)) {
+    egui::Frame::new().fill(CARD).stroke(egui::Stroke::new(1., EDGE)).corner_radius(16).inner_margin(16).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(bold(&title.to_uppercase()));
+        if !about.is_empty() {
+            ui.colored_label(DIM, about);
+        }
+        add(ui);
+    });
+    ui.add_space(8.);
+}
+
+fn notice(ui: &mut Ui, text: &str) {
+    ui.colored_label(crate::ui::YELLOW, text);
+    ui.add_space(4.);
+}
+
+/// El nombre arriba y el campo abajo, a todo el ancho que tenga.
+fn field<R>(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.vertical(|ui| {
+        ui.label(bold(name));
+        ui.spacing_mut().combo_width = ui.available_width();
+        add(ui)
+    })
+    .inner
+}
+
+/// Un renglón de texto tan alto como los demás campos.
+fn text_box(ui: &mut Ui, v: &mut String, width: f32, how: impl FnOnce(egui::TextEdit) -> egui::TextEdit) -> egui::Response {
+    let margin = egui::vec2(ui.spacing().button_padding.x, 2.);
+    ui.add_sized([width, ui.spacing().interact_size.y], how(egui::TextEdit::singleline(v).margin(margin).vertical_align(egui::Align::Center)))
+}
+
+fn number<N: egui::emath::Numeric>(ui: &mut Ui, name: &str, v: &mut N, range: std::ops::RangeInclusive<N>, suffix: &str) {
+    field(ui, name, |ui| ui.add_sized([130., 36.], DragValue::new(v).range(range).suffix(suffix)));
+}
+
+fn action(ui: &mut Ui, text: &str) -> egui::Response {
+    ui.add(egui::Button::new(bold(text)).fill(BACK))
+}
+
+fn help_id() -> egui::Id {
+    egui::Id::new("ayuda de ajustes")
+}
+
+/// Lo que abre el signo de pregunta en las secciones que no son páginas.
+fn help(ctx: &egui::Context) {
+    let Some(tab) = ctx.data(|d| d.get_temp::<&'static str>(help_id())) else { return };
+    let steps: &[&str] = match tab {
+        "Transmisión" => &[
+            "Elegí si salís a tus plataformas (las de Plataformas, con delay) o directo a un solo servidor.",
+            "Con Automático se usa la placa de video si puede. El procesador (x264) conviene solo si no tenés otra.",
+            "El bitrate de video tiene que entrar cómodo en tu subida: en Bitrate está la prueba.",
+            "La pista en vivo es la que escucha tu audiencia. Qué suena en cada pista se elige en el mezclador, en Audio avanzado.",
+        ],
+        "Grabación" => &[
+            "Elegí la carpeta y el formato. Con mkv, si la PC se apaga de golpe, la grabación se salva.",
+            "Marcá las pistas que querés tener separadas para editar.",
+            "La calidad va de 12 (la mejor, pesa mucho) a 34. Cerca de 20 anda bien para casi todo.",
+            "Prendé la repetición desde Controles y guardá el momento con su botón o un atajo.",
+        ],
+        "Video" => &[
+            "El lienzo es el tamaño de tus escenas. Lo común es 1920 × 1080, o 1080 × 1920 si es vertical.",
+            "La salida puede ser más chica para gastar menos subida, por ejemplo 1280 × 720.",
+            "A 60 cuadros el juego se ve más fluido; a 30 la imagen se ve más limpia con poco bitrate.",
+            "Mientras transmitís, grabás o tenés la repetición prendida, no se puede cambiar.",
+        ],
+        "Atajos" => &[
+            "Tocá el botón de una acción y apretá las teclas juntas, por ejemplo Ctrl + Shift + F9.",
+            "Para quitar un atajo, tocá el botón y apretá Escape.",
+            "Andan aunque estés en el juego o en otro programa.",
+        ],
+        _ => &[
+            "Traé tus escenas de OBS sin tocar nada allá.",
+            "Si solo querés el estudio, apagá plataformas, delay, bot y chat.",
+            "Para manejar Rust Live con una app hecha para OBS, usá la dirección y la contraseña de abajo.",
+        ],
+    };
+    let frame = egui::Frame::window(&ctx.global_style()).corner_radius(16).inner_margin(20);
+    let shown = egui::Modal::new(help_id()).frame(frame).show(ctx, |ui| {
+        page_style(ui);
+        ui.set_width(520.);
+        ui.label(bold(&format!("Cómo se usa: {tab}")).size(18.));
+        ui.add_space(4.);
+        for (n, t) in steps.iter().enumerate() {
+            ui.colored_label(DIM, format!("{}.  {t}", n + 1));
+        }
+        ui.colored_label(DIM, "Lo que cambies acá se guarda solo, y se deshace con Ctrl+Z.");
+        ui.add_space(4.);
+        action(ui, "Entendido").clicked()
+    });
+    if shown.inner || shown.should_close() {
+        ctx.data_mut(|d| d.remove::<&'static str>(help_id()));
     }
 }
 
@@ -509,7 +665,7 @@ fn form(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
 }
 
 fn combo_in<T: Copy + PartialEq>(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, v: &mut T, all: &[T], label: fn(T) -> &'static str) {
-    egui::ComboBox::from_id_salt(id).selected_text(label(*v)).width(180.).show_ui(ui, |ui| {
+    egui::ComboBox::from_id_salt(id).selected_text(label(*v)).width(ui.spacing().combo_width.max(180.)).show_ui(ui, |ui| {
         for o in all {
             ui.selectable_value(v, *o, label(*o));
         }
@@ -618,7 +774,7 @@ const MEDIA: Picker =
     Picker::File("Video y audio", &["mp4", "mkv", "mov", "webm", "avi", "flv", "ts", "m4v", "gif", "mp3", "wav", "ogg", "flac", "m4a", "aac", "opus"]);
 
 /// Un campo de ruta con su botón. El explorador se abre en otro hilo: la transmisión y los atajos siguen andando.
-fn path_box(ui: &mut Ui, id: &str, v: &mut String, what: Picker) -> bool {
+fn path_box(ui: &mut Ui, id: &str, v: &mut String, what: Picker, width: f32) -> bool {
     type Slot = Arc<Mutex<Option<String>>>;
     let id = ui.id().with(id);
     let slot = ui.data_mut(|d| d.get_temp_mut_or_default::<Slot>(id).clone());
@@ -627,7 +783,7 @@ fn path_box(ui: &mut Ui, id: &str, v: &mut String, what: Picker) -> bool {
     if let Some(p) = picked {
         *v = p;
     }
-    changed |= ui.add(egui::TextEdit::singleline(v).desired_width(250.)).changed();
+    changed |= text_box(ui, v, width, |t| t).changed();
     if ui.button("Elegir…").clicked() {
         std::thread::spawn(move || {
             let d = rfd::FileDialog::new();
@@ -642,17 +798,22 @@ fn path_box(ui: &mut Ui, id: &str, v: &mut String, what: Picker) -> bool {
 }
 fn path_row(ui: &mut Ui, name: &str, v: &mut String, what: Picker) {
     ui.label(name);
-    ui.horizontal(|ui| path_box(ui, name, v, what));
+    ui.horizontal(|ui| path_box(ui, name, v, what, 250.));
     ui.end_row();
 }
 
 fn resolution(ui: &mut Ui, name: &str, w: &mut u32, h: &mut u32) {
     ui.label(name);
+    size_box(ui, name, w, h);
+    ui.end_row();
+}
+
+fn size_box(ui: &mut Ui, name: &str, w: &mut u32, h: &mut u32) {
     ui.horizontal(|ui| {
         ui.add(DragValue::new(w).range(64..=7680));
         ui.label("×");
         ui.add(DragValue::new(h).range(64..=4320));
-        egui::ComboBox::from_id_salt(name).selected_text("Comunes").show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt(name).selected_text("Comunes").width(100.).show_ui(ui, |ui| {
             for (a, b) in [(3840, 2160), (2560, 1440), (1920, 1080), (1600, 900), (1280, 720), (1080, 1920), (2560, 1080), (3440, 1440)] {
                 if ui.selectable_label((*w, *h) == (a, b), format!("{a} × {b}")).clicked() {
                     (*w, *h) = (a, b);
@@ -660,7 +821,6 @@ fn resolution(ui: &mut Ui, name: &str, w: &mut u32, h: &mut u32) {
             }
         });
     });
-    ui.end_row();
 }
 
 // -------------------------------------------------------------------- formularios
@@ -757,7 +917,7 @@ fn kind_form(ui: &mut Ui, k: &mut Kind, l: &Lists, shared: &Arc<Mutex<Lists>>) {
                 }
                 let mut new = String::new();
                 ui.horizontal(|ui| {
-                    if path_box(ui, "nueva", &mut new, IMAGES) && !new.is_empty() {
+                    if path_box(ui, "nueva", &mut new, IMAGES, 250.) && !new.is_empty() {
                         paths.push(new);
                     }
                 });
