@@ -8,6 +8,7 @@ pub mod core;
 pub mod deck;
 pub mod flv;
 pub mod http;
+pub mod mcp;
 pub mod metrics;
 pub mod net;
 pub mod outputs;

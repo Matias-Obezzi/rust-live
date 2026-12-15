@@ -1,0 +1,265 @@
+{
+ "instrucciones": "Stream Kit arma pantallas para OBS: lienzos de 1920x1080 (horizontal) o 1080x1920 (vertical) con piezas como el chat de Twitch y Kick, alertas, marcos para la cámara, textos, metas o una lluvia de emojis. Cada pantalla se ve en OBS con una fuente de navegador que apunta a su link, del mismo tamaño que la pantalla; lo vacío es transparente. Usá ver_piezas para saber qué piezas hay y qué opciones tiene cada una antes de armar o cambiar una pantalla. Para cambiar una, leela con ver_pantalla, cambiá lo que haga falta y guardala entera con guardar_pantalla y el mismo id. OBS toma los cambios solo en unos segundos.",
+ "herramientas": [
+  {
+   "name": "ver_piezas",
+   "description": "Qué piezas se pueden poner en una pantalla, para qué sirve cada una, su tamaño de siempre y sus opciones (con tipo, valor de siempre, rango o valores posibles).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   },
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "listar_pantallas",
+   "description": "Las pantallas guardadas, con su id, nombre, formato, cantidad de piezas y link para OBS.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   },
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "ver_pantalla",
+   "description": "Una pantalla entera: sus piezas con posición, tamaño y opciones, y su CSS.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ]
+   },
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "guardar_pantalla",
+   "description": "Crea una pantalla o reemplaza una entera (con su id). Devuelve cómo quedó y su link para OBS. Si algo no va, el error dice qué corregir.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "pantalla": {
+      "type": "object",
+      "description": "Una pantalla entera. Sin id se crea una nueva; con el id de una que existe, se reemplaza.",
+      "properties": {
+       "id": {
+        "type": "string",
+        "description": "El id de una pantalla que ya existe, para cambiarla."
+       },
+       "nombre": {
+        "type": "string",
+        "description": "Hasta 60 caracteres."
+       },
+       "formato": {
+        "type": "string",
+        "enum": [
+         "horizontal",
+         "vertical"
+        ],
+        "description": "horizontal: 1920x1080. vertical: 1080x1920."
+       },
+       "piezas": {
+        "type": "array",
+        "description": "Hasta 40. Las de más adelante en la lista quedan arriba de las otras.",
+        "items": {
+         "type": "object",
+         "required": [
+          "tipo",
+          "x",
+          "y",
+          "w",
+          "h"
+         ],
+         "properties": {
+          "tipo": {
+           "type": "string"
+          },
+          "x": {
+           "type": "number",
+           "description": "Desde la izquierda, en px de la pantalla."
+          },
+          "y": {
+           "type": "number",
+           "description": "Desde arriba, en px de la pantalla."
+          },
+          "w": {
+           "type": "number",
+           "description": "Ancho en px."
+          },
+          "h": {
+           "type": "number",
+           "description": "Alto en px."
+          },
+          "op": {
+           "type": "object",
+           "description": "Opciones de la pieza (ver_piezas dice cuáles hay). Las que faltan toman su valor de siempre."
+          },
+          "clase": {
+           "type": "string",
+           "description": "Una clase CSS para apuntarle desde css."
+          }
+         }
+        }
+       },
+       "tema": {
+        "type": "string",
+        "description": "El id de un tema (ver_temas): sus colores van en las opciones de color como \"tema:acento\" y su letra con \"fuente\": \"tema\". Sin tema, esas opciones usan su valor de siempre."
+       },
+       "css": {
+        "type": "string",
+        "description": "CSS propio, que vale solo adentro de esta pantalla. Cada pieza tiene data-tipo y su clase; adentro hay .pz-mensaje, .pz-quien, .pz-alerta, .pz-alerta-quien, .pz-marco, .pz-marco-titulo, .pz-bloque, .pz-meta, .pz-meta-barra i, .pz-gota y .emote. Los colores de las opciones van directo en cada pieza: para pisarlos hace falta !important."
+       }
+      },
+      "required": [
+       "nombre",
+       "piezas"
+      ]
+     }
+    },
+    "required": [
+     "pantalla"
+    ]
+   },
+   "annotations": {
+    "destructiveHint": true,
+    "idempotentHint": true
+   }
+  },
+  {
+   "name": "borrar_pantalla",
+   "description": "Borra una pantalla. En OBS queda vacía. No se puede deshacer.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ]
+   },
+   "annotations": {
+    "destructiveHint": true
+   }
+  },
+  {
+   "name": "ver_textos",
+   "description": "Los textos compartidos: {\"tema\": \"Ranked\"}. Una pieza que diga {tema} en su texto (texto, título de marco o de meta, etiqueta o final de la cuenta regresiva) muestra el de \"tema\", en todas las pantallas.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   },
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "guardar_textos",
+   "description": "Reemplaza todos los textos compartidos (leelos antes con ver_textos para no borrar los demás). Nombres en minúsculas con letras, números y _, hasta 30; textos de hasta 300 caracteres. OBS los toma en unos 15 segundos.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "textos": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "string"
+      }
+     }
+    },
+    "required": [
+     "textos"
+    ]
+   },
+   "annotations": {
+    "destructiveHint": true,
+    "idempotentHint": true
+   }
+  },
+  {
+   "name": "ver_temas",
+   "description": "Los temas: paletas de cuatro colores (texto, fondo, acento, acento2) y una letra de Google. Una pantalla usa uno con \"tema\": id; sus piezas toman los colores con \"tema:acento\" (o tema:texto, tema:fondo, tema:acento2) en cualquier opción de color, y la letra con \"fuente\": \"tema\". Cambiar el tema cambia todas las pantallas que lo usan.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   },
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "guardar_temas",
+   "description": "Reemplaza todos los temas (leelos antes con ver_temas para no borrar los demás y mantené sus id: las pantallas los usan). Un tema sin id es nuevo. Devuelve la lista con los id.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "temas": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "id": {
+         "type": "string"
+        },
+        "nombre": {
+         "type": "string"
+        },
+        "letra": {
+         "type": "string"
+        },
+        "colores": {
+         "type": "object",
+         "properties": {
+          "texto": {
+           "type": "string"
+          },
+          "fondo": {
+           "type": "string"
+          },
+          "acento": {
+           "type": "string"
+          },
+          "acento2": {
+           "type": "string"
+          }
+         }
+        }
+       },
+       "required": [
+        "nombre",
+        "colores"
+       ]
+      }
+     }
+    },
+    "required": [
+     "temas"
+    ]
+   },
+   "annotations": {
+    "destructiveHint": true,
+    "idempotentHint": true
+   }
+  },
+  {
+   "name": "datos_en_vivo",
+   "description": "Lo que muestran las piezas ahora: espectadores, seguidores, títulos y lo que pasó en este stream (follows, subs, bits y kicks).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   },
+   "annotations": {
+    "readOnlyHint": true
+   }
+  }
+ ]
+}
