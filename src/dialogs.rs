@@ -1,6 +1,7 @@
 //! Las ventanitas: propiedades, filtros, transformación, audio avanzado, transición y ajustes.
 use crate::model::*;
-use crate::ui::{ACCENT, App, Capture, Tab, DIM, RED, icon_button};
+use crate::ui::{ACCENT, App, Capture, Tab, DIM, RED, bold, icon_button};
+use crate::panes::Pane;
 use crate::{audio, kit, obsws, text, video, win};
 use egui::{Color32, DragValue, Grid, RichText, ScrollArea, Slider, Ui};
 use std::path::PathBuf;
@@ -67,7 +68,7 @@ impl App {
         let section = SECTIONS.iter().find(|s| s.1 == url).or_else(|| SECTIONS.iter().find(|s| s.1 == path));
         match path {
             "/pantallas" => return (self.tab, self.dialog) = (Tab::Screens, None),
-            "/chat" => return self.chat = true,
+            "/chat" => return *self.layout.shown(Pane::Chat) = true,
             "/canal" => self.open(Dialog::Channel),
             _ => {
                 let Some(s) = section else { return };
@@ -332,6 +333,8 @@ impl App {
             if SECTIONS.iter().any(|s| s.0 == *tab && !s.1.is_empty()) {
                 return self.page(ui);
             }
+            ui.label(bold(tab).size(16.));
+            ui.add_space(6.);
             ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.section(ui, tab));
         });
     }

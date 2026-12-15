@@ -17,6 +17,7 @@ mod kit;
 mod model;
 mod obsws;
 mod output;
+mod panes;
 mod safe;
 mod streamkit;
 mod text;

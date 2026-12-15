@@ -5,8 +5,9 @@ use crate::edit;
 use crate::gpu::{FULL, Gpu, Srv};
 use crate::model::*;
 use crate::output::{self, Output};
+use crate::panes::{Layout, Pane};
 use crate::{Cmd, agent, Shared, dsp, kit, log, safe, streamkit, win};
-use egui::{Align2, Color32, FontFamily, FontId, Panel, Pos2, Rect, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
+use egui::{Align2, Color32, CursorIcon, DragAndDrop, FontFamily, FontId, Panel, Pos2, Rect, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -43,7 +44,7 @@ pub fn icon(c: char) -> RichText {
 pub fn icon_button(ui: &mut Ui, c: char, help: &str) -> egui::Response {
     ui.add(egui::Button::new(icon(c)).min_size(vec2(26., 24.))).on_hover_text(help)
 }
-fn bold(t: &str) -> RichText {
+pub fn bold(t: &str) -> RichText {
     RichText::new(t).family(FontFamily::Name("bold".into()))
 }
 
@@ -161,14 +162,17 @@ pub struct App {
     changed: Option<Instant>,
 
     pub tab: Tab,
-    pub chat: bool,
+    pub layout: Layout,
+    saved_layout: Layout,
     docks: Docks,
     chat_dock: Dock,
+    usage_dock: Dock,
     screens_dock: Dock,
     /// La página abierta adentro de una ventanita. Aparte de la de pantallas, para no perderle cambios sin guardar.
     page_dock: Dock,
     /// Dónde van los paneles web en este cuadro.
     chat_at: Option<Rect>,
+    usage_at: Option<Rect>,
     screens_at: Option<Rect>,
     pub page_at: Option<Rect>,
     pub page_url: String,
@@ -216,12 +220,15 @@ pub fn run(sh: Arc<Shared>, rx: Receiver<Cmd>) {
         redo: vec![],
         changed: None,
         tab: Tab::Studio,
-        chat: true,
+        layout: Layout::load(),
+        saved_layout: Layout::load(),
         docks: Docks::default(),
         chat_dock: Dock::default(),
+        usage_dock: Dock::default(),
         screens_dock: Dock::default(),
         page_dock: Dock::default(),
         chat_at: None,
+        usage_at: None,
         screens_at: None,
         page_at: None,
         page_url: String::new(),
@@ -255,6 +262,7 @@ pub fn run(sh: Arc<Shared>, rx: Receiver<Cmd>) {
     if let Err(e) = save(&app.p) {
         log(&format!("No se pudo guardar el proyecto: {e}"));
     }
+    app.keep_layout();
     sh.quit.store(true, Relaxed);
     let _ = std::fs::remove_file(notes());
     if app.streaming && app.p.settings.stream.via_kit {
@@ -508,6 +516,9 @@ impl App {
         answers.into_iter().for_each(|(r, tx)| _ = tx.try_send(r));
         if self.polled.elapsed() > Duration::from_millis(500) {
             self.polled = Instant::now();
+            if !self.ctx.input(|i| i.pointer.any_down()) {
+                self.keep_layout();
+            }
             self.watch_outputs();
             let (cpu, memory) = win::usage(&mut self.usage);
             let mut s = self.sh.stats.lock();
@@ -518,6 +529,15 @@ impl App {
             let now = json!({ "transmitiendo": self.streaming, "grabando": self.again[0].is_some(), "repeticion": self.again[1].is_some(), "pausada": paused });
             if now != self.noted && kit::write_json(&notes(), &now).is_ok() {
                 self.noted = now;
+            }
+        }
+    }
+
+    fn keep_layout(&mut self) {
+        if self.layout != self.saved_layout {
+            self.saved_layout = self.layout.clone();
+            if let Err(e) = self.layout.save() {
+                self.toast(format!("No se pudo guardar el orden de los paneles: {e}"), true);
             }
         }
     }
@@ -873,7 +893,7 @@ impl App {
         g.refresh_views(views);
         let window = g.main.window.clone();
         let input = state.take_egui_input(&window);
-        (self.chat_at, self.screens_at, self.page_at) = (None, None, None);
+        (self.chat_at, self.usage_at, self.screens_at, self.page_at) = (None, None, None, None);
         let ctx = self.ctx.clone();
         let out = ctx.run_ui(input, |ui| self.frame(ui));
         let (render, platform, _) = egui_directx11::split_output(out);
@@ -902,6 +922,7 @@ impl App {
         let ready = kit.panel_port > 0;
         if ready && !self.kit_was_ready {
             self.chat_dock.reload();
+            self.usage_dock.reload();
             self.screens_dock.reload();
             self.page_dock.reload();
         }
@@ -917,9 +938,10 @@ impl App {
         let round = (12. * scale) as i32;
         let all: Vec<_> = floating.iter().map(|f| f.1).collect();
         let above: Vec<_> = floating.iter().filter(|f| Some(f.0) != self.dialog_layer).map(|f| f.1).collect();
-        let (chat, screens, page) = (place(self.chat_at), place(self.screens_at), place(self.page_at));
+        let (chat, usage, screens, page) = (place(self.chat_at), place(self.usage_at), place(self.screens_at), place(self.page_at));
         let h = hwnd(window);
         self.docks.show(&mut self.chat_dock, h, &kit.url("/chat"), chat, &all, round);
+        self.docks.show(&mut self.usage_dock, h, &kit.url("/metricas"), usage, &all, round);
         self.docks.show(&mut self.screens_dock, h, &kit.url("/pantallas"), screens, &all, round);
         let url = if page.is_some() { kit.url(&self.page_url) } else { self.page_dock.url().into() }; // cerrada: queda como estaba
         self.docks.show(&mut self.page_dock, h, &url, page, &above, round);
@@ -961,26 +983,13 @@ impl App {
         let flat = egui::Frame::new().fill(BACK).inner_margin(8);
         Panel::top("arriba").show_separator_line(false).frame(flat).show(ui, |ui| self.top_bar(ui));
         Panel::bottom("estado").show_separator_line(false).frame(flat.inner_margin(egui::Margin::symmetric(10, 4))).show(ui, |ui| self.status_bar(ui));
-        if self.tab == Tab::Screens {
+        let area = if self.tab == Tab::Screens {
             let r = ui.available_rect_before_wrap();
             self.kit_page(ui, r);
             self.screens_at = Some(r);
+            r
         } else {
-            if self.chat && self.p.settings.kit.enabled {
-                Panel::right("chat").show_separator_line(false).frame(flat).default_size(320.).size_range(220. ..=640.).show(ui, |ui| {
-                    ui.label(bold("Chat"));
-                    let r = ui.available_rect_before_wrap();
-                    ui.allocate_rect(r, Sense::hover()); // sin esto el panel se achica hasta el texto
-                    self.kit_page(ui, r);
-                    self.chat_at = Some(r);
-                });
-            }
-            Panel::bottom("paneles").show_separator_line(false).frame(flat).resizable(true).default_size(270.).size_range(180. ..=520.).show(ui, |ui| self.bottom(ui));
-            egui::CentralPanel::default().frame(flat).show(ui, |ui| self.previews(ui));
-        }
-        let area = match self.chat_at {
-            Some(c) => Rect::from_min_max(ui.ctx().content_rect().min, pos2(c.left() - 8., ui.ctx().content_rect().bottom())),
-            None => ui.ctx().content_rect(),
+            self.studio(ui)
         };
         self.dialogs(ui.ctx());
         self.show_toasts(ui.ctx(), area);
@@ -1032,8 +1041,24 @@ impl App {
                 if ui.button("Ajustes").clicked() {
                     self.open_page("/config");
                 }
-                if self.p.settings.kit.enabled {
-                    ui.toggle_value(&mut self.chat, "Chat");
+                let kit = self.p.settings.kit.enabled;
+                ui.menu_button("Paneles", |ui| {
+                    for p in [Pane::Scenes, Pane::Sources, Pane::Mixer, Pane::Platforms, Pane::Controls, Pane::Chat, Pane::Usage] {
+                        if kit || !p.needs_kit() {
+                            ui.checkbox(self.layout.shown(p), p.label());
+                        }
+                    }
+                    ui.separator();
+                    if ui.button("Volver al orden original").clicked() {
+                        self.layout = Layout::default();
+                    }
+                })
+                .response
+                .on_hover_text("Mostrar u ocultar paneles. Para moverlos, arrastralos de su título; para el ancho, del borde.");
+                if kit {
+                    for p in [Pane::Usage, Pane::Chat] {
+                        ui.toggle_value(self.layout.shown(p), p.label());
+                    }
                 }
                 let mut studio = self.p.studio;
                 if ui.toggle_value(&mut studio, "Modo estudio").on_hover_text("Preparar una escena sin que salga al aire").clicked() {
@@ -1351,7 +1376,7 @@ impl App {
         if self.toasts.is_empty() {
             return;
         }
-        egui::Area::new("avisos".into()).order(egui::Order::Foreground).fixed_pos(pos2(area.right() - 16., area.top() + 48.)).pivot(Align2::RIGHT_TOP).show(ctx, |ui| {
+        egui::Area::new("avisos".into()).order(egui::Order::Foreground).fixed_pos(pos2(area.right() - 16., area.top() + 16.)).pivot(Align2::RIGHT_TOP).show(ctx, |ui| {
             let mut close = None;
             for (i, (text, error, _)) in self.toasts.iter().enumerate() {
                 let edge = if *error { RED } else { ACCENT };
@@ -1368,34 +1393,79 @@ impl App {
         });
     }
 
-    // ---------------------------------------------------------------- paneles de abajo
+    // ---------------------------------------------------------------- paneles
 
-    fn bottom(&mut self, ui: &mut Ui) {
+    /// La vista previa y los paneles alrededor. Devuelve dónde quedó la vista previa.
+    fn studio(&mut self, ui: &mut Ui) -> Rect {
         let all = ui.available_rect_before_wrap();
-        ui.allocate_rect(all, Sense::hover());
+        let area = all.shrink2(vec2(8., 0.));
         let kit = self.p.settings.kit.enabled;
-        let widths: &[f32] = if kit { &[0.16, 0.22, 0.29, 0.17, 0.16] } else { &[0.2, 0.26, 0.34, 0., 0.2] };
-        let mut x = all.left();
-        for (i, part) in widths.iter().enumerate().filter(|w| *w.1 > 0.) {
-            let r = Rect::from_min_size(pos2(x, all.top()), vec2(all.width() * part, all.height()));
-            x = r.right();
-            let r = Rect::from_min_max(r.min, pos2(if i == 4 { r.right() } else { r.right() - 8. }, r.bottom()));
+        for (bar, r) in self.layout.arrange(area, kit).bars {
+            let resp = ui.interact(r, ui.id().with(bar), Sense::drag());
+            if resp.hovered() || resp.dragged() {
+                let flat = bar.flat(&self.layout);
+                ui.ctx().set_cursor_icon(if flat { CursorIcon::ResizeVertical } else { CursorIcon::ResizeHorizontal });
+                let line = if flat { vec2(r.width(), 2.) } else { vec2(2., r.height()) };
+                ui.painter().rect_filled(Rect::from_center_size(r.center(), line), 1, ACCENT);
+            }
+            if let (true, Some(at)) = (resp.dragged(), resp.interact_pointer_pos()) {
+                self.layout.pull(bar, at, area, kit);
+            }
+        }
+        let placed = self.layout.arrange(area, kit);
+        ui.scope_builder(UiBuilder::new().max_rect(placed.center), |ui| self.previews(ui));
+        for &(pane, r) in &placed.panes {
             ui.painter().rect_filled(r, 10, CARD);
-            ui.scope_builder(UiBuilder::new().id_salt(i).max_rect(r.shrink(10.)), |ui| {
+            // estos no tienen título: se agarran de la tirita de arriba
+            let bare = matches!(pane, Pane::Controls | Pane::Chat | Pane::Usage);
+            let body = if bare { r.with_min_y(r.top() + 14.) } else { r.shrink(10.) };
+            if bare {
+                let strip = r.with_max_y(body.top());
+                let resp = grab(ui.interact(strip, ui.id().with(("agarrar", pane)), Sense::drag()), pane);
+                let color = if resp.hovered() { Color32::WHITE } else { DIM.gamma_multiply(0.6) };
+                for x in [-8., 0., 8.] {
+                    ui.painter().circle_filled(strip.center() + vec2(x, 1.), 1.5, color);
+                }
+            }
+            ui.scope_builder(UiBuilder::new().id_salt(pane).max_rect(body), |ui| {
                 ui.set_clip_rect(r.intersect(ui.clip_rect()));
-                match i {
-                    0 => self.scenes(ui),
-                    1 => self.sources(ui),
-                    2 => self.mixer(ui),
-                    3 => self.platforms(ui),
-                    _ => self.controls(ui),
+                match pane {
+                    Pane::Scenes => self.scenes(ui),
+                    Pane::Sources => self.sources(ui),
+                    Pane::Mixer => self.mixer(ui),
+                    Pane::Platforms => self.platforms(ui),
+                    Pane::Controls => _ = ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_max(body.min + vec2(10., 0.), body.max - vec2(10., 10.))), |ui| self.controls(ui)),
+                    Pane::Chat | Pane::Usage => {
+                        self.kit_page(ui, body);
+                        *if pane == Pane::Chat { &mut self.chat_at } else { &mut self.usage_at } = Some(body);
+                    }
                 }
             });
         }
+        ui.allocate_rect(all, Sense::hover());
+
+        if let (Some(pane), Some(at)) = (DragAndDrop::payload::<Pane>(ui.ctx()), ui.input(|i| i.pointer.latest_pos())) {
+            let target = self.layout.target(&placed, *pane, at);
+            // van en capas propias, para verse también encima de las páginas web
+            let layer = |id: &str, at: Pos2| egui::Area::new(egui::Id::new(id)).order(egui::Order::Foreground).interactable(false).constrain(false).fixed_pos(at);
+            if let Some((_, _, r)) = target {
+                layer("lugar", r.min).show(ui.ctx(), |ui| {
+                    ui.allocate_exact_size(r.size(), Sense::hover());
+                    ui.painter().rect(r, 10, ACCENT.gamma_multiply(0.35), Stroke::new(2., ACCENT), egui::StrokeKind::Inside);
+                });
+            }
+            layer("llevando", at + vec2(14., 10.)).show(ui.ctx(), |ui| {
+                egui::Frame::new().fill(FIELD).stroke(Stroke::new(1., ACCENT)).corner_radius(8).inner_margin(8).show(ui, |ui| ui.label(bold(pane.label())));
+            });
+            if let (true, Some((side, i, _))) = (ui.input(|i| i.pointer.any_released()), target) {
+                self.layout.place(*pane, side, i);
+            }
+        }
+        placed.center
     }
 
     fn scenes(&mut self, ui: &mut Ui) {
-        head(ui, "Escenas", |ui| {
+        head(ui, Pane::Scenes, |ui| {
             if icon_button(ui, '\u{E710}', "Agregar una escena").clicked() {
                 let (id, name) = (self.p.new_id(), self.p.free_name("Escena"));
                 self.p.scenes.push(Scene { id, name: name.clone(), ..Default::default() });
@@ -1489,7 +1559,7 @@ impl App {
     fn sources(&mut self, ui: &mut Ui) {
         let scene = self.p.editing();
         let here = self.p.scene(scene).and_then(|s| s.items.iter().position(|i| i.id == self.selected));
-        head(ui, "Fuentes", |ui| {
+        head(ui, Pane::Sources, |ui| {
             let mut add = None;
             let mut reuse = None;
             ui.menu_button(icon('\u{E710}'), |ui| {
@@ -1579,7 +1649,7 @@ impl App {
     }
 
     fn mixer(&mut self, ui: &mut Ui) {
-        head(ui, "Mezclador", |ui| {
+        head(ui, Pane::Mixer, |ui| {
             let mut add = None;
             ui.menu_button(icon('\u{E710}'), |ui| {
                 for k in Kind::all().into_iter().filter(|k| !k.has_video()) {
@@ -1667,7 +1737,7 @@ impl App {
     }
 
     fn platforms(&mut self, ui: &mut Ui) {
-        head(ui, "Plataformas", |ui| {
+        head(ui, Pane::Platforms, |ui| {
             if icon_button(ui, '\u{E713}', "Cuentas y claves de cada plataforma").clicked() {
                 self.open_page("/config");
             }
@@ -1775,9 +1845,15 @@ fn clock(d: Duration) -> String {
     format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
 }
 
-fn head(ui: &mut Ui, title: &str, buttons: impl FnOnce(&mut Ui)) {
+/// El título o la tirita de donde se agarra un panel.
+fn grab(r: egui::Response, pane: Pane) -> egui::Response {
+    r.dnd_set_drag_payload(pane);
+    r.on_hover_cursor(CursorIcon::Grab).on_hover_text("Arrastrá para mover este panel")
+}
+
+fn head(ui: &mut Ui, pane: Pane, buttons: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
-        ui.label(bold(title));
+        grab(ui.add(egui::Label::new(bold(pane.label())).sense(Sense::drag())), pane);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 3.;
             buttons(ui)

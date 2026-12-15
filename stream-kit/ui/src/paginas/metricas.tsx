@@ -159,7 +159,7 @@ export default function Consumo() {
       />
       <div className="space-y-4">
         <Seccion>
-          <Table>
+          <Table className="max-[480px]:text-xs max-[480px]:[&_td]:px-1 max-[480px]:[&_th]:px-1">
             <TableHeader>
               <TableRow>
                 <TableHead>Parte</TableHead>
@@ -173,7 +173,7 @@ export default function Consumo() {
                 <TableRow key={i}>
                   <TableHead scope="row" className="h-auto py-2 font-normal whitespace-normal">
                     <div className="font-medium text-foreground">{p.nombre}</div>
-                    <div className="text-xs text-muted-foreground">{p.detalle}</div>
+                    <div className="text-xs text-muted-foreground max-[480px]:hidden">{p.detalle}</div>
                   </TableHead>
                   <TableCell className="text-right tabular-nums">{cpu(p.cpu)}</TableCell>
                   <TableCell className="text-right tabular-nums">{mb(p.ram)}</TableCell>

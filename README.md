@@ -11,6 +11,7 @@ Estudio de streaming y grabación para Windows 10/11, hecho en Rust: escenas, mu
 - **Transiciones**: corte, desvanecimiento, deslizar, barrer, por color, por luma y con video (stinger).
 - **Salidas**: transmisión, grabación con hasta 6 pistas, repetición instantánea, pista VOD aparte para Twitch y proyector.
 - **En vivo**: multistream, delay a demanda, chat unificado, bot, título y categoría, y pantallas con chat, alertas y metas para tus escenas.
+- **A tu gusto**: los paneles se arrastran del título y se ensanchan del borde (botón «Paneles»).
 - **obs-websocket 5**: Stream Deck y otros controles se conectan como a OBS (los pedidos más usados, no todos).
 
 ## Usarlo
