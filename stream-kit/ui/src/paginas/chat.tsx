@@ -2,6 +2,7 @@
 // También va como panel angosto de OBS: la lista ocupa todo el alto que queda.
 import { BellIcon, BellOffIcon, ChevronRightIcon, UsersIcon } from 'lucide-react'
 import * as React from 'react'
+import { BarraEstado } from '@/components/barra-estado'
 import { Encabezado, Seccion } from '@/components/pagina'
 import {
   AlertDialog,
@@ -372,9 +373,14 @@ export default function Pagina() {
 
   return (
     // alto de la pantalla menos la barra de arriba, el menú de abajo (en angosto) y los márgenes del marco
-    <div className={cn('flex flex-col gap-3', ventana ? 'h-[calc(100dvh-3.5rem)]' : 'h-[calc(100dvh-8.5rem)] md:h-[calc(100dvh-5.5rem)]')}>
+    <div className={cn('flex flex-col gap-3', ventana ? 'h-[calc(100dvh-1.5rem)]' : 'h-[calc(100dvh-8.5rem)] md:h-[calc(100dvh-5.5rem)]')}>
       <Encabezado
         titulo="Chat"
+        enVentana={
+          <div role="status" className="flex items-center gap-2">
+            <BarraEstado />
+          </div>
+        }
         acciones={
           viendo.length > 0 && (
             <Button

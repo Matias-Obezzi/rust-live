@@ -403,7 +403,7 @@ function Transmision({ tab }: { tab: string }) {
 
 const SECCIONES: Record<string, string> = {
   plataformas: 'Plataformas',
-  prioridades: 'Prioridades',
+  prioridades: 'Bitrate',
   botonera: 'Stream Deck y celular',
 }
 
@@ -579,7 +579,7 @@ export default function Pagina() {
   return (
     <>
       <Confirmer />
-      <Encabezado titulo="Configuración" ayuda={AYUDA[seccion]} />
+      <Encabezado titulo={ventana ? SECCIONES[seccion] : 'Configuración'} ayuda={AYUDA[seccion]} />
 
       <Tabs value={seccion} onValueChange={elegirSeccion}>
         <TabsList aria-label="Sección" className={cn('mb-2', ventana && 'hidden')}>

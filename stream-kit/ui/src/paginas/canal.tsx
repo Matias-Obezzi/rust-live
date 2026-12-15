@@ -307,6 +307,7 @@ export default function Pagina() {
       <Confirmer />
       <Encabezado
         titulo="Título y categoría"
+        enVentana=""
         acciones={
           <Button variant="outline" onClick={leer}>
             Volver a leer

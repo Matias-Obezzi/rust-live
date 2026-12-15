@@ -7,15 +7,30 @@ import { Dialog, DialogBody, DialogContent, DialogHeader, DialogTitle, DialogTri
 import { ventana } from '@/lib/api'
 import { cn } from '@/lib/utils'
 
-/** Título de la página, acciones a la derecha y un botón "Cómo se usa" que abre el tutorial de la pantalla. */
-export function Encabezado({ titulo, acciones, ayuda }: { titulo: React.ReactNode; acciones?: React.ReactNode; ayuda?: React.ReactNode }) {
+/**
+ * Título de la página, acciones a la derecha y un botón "Cómo se usa" que abre el tutorial de la pantalla.
+ * `enVentana`: lo que va en lugar del título adentro de Rust Live, donde a veces ya está a la vista. Ahí la ayuda cierra la fila.
+ */
+export function Encabezado({
+  titulo,
+  acciones,
+  ayuda,
+  enVentana,
+}: {
+  titulo: React.ReactNode
+  acciones?: React.ReactNode
+  ayuda?: React.ReactNode
+  enVentana?: React.ReactNode
+}) {
+  const sinTitulo = !!ventana && enVentana !== undefined
   return (
-    <header className={cn('flex flex-wrap items-center gap-3', ventana ? 'mb-3 min-h-8' : 'mb-5')}>
-      <h1 className={cn('text-xl font-bold tracking-tight md:text-2xl', ventana && 'sr-only')}>{titulo}</h1>
+    <header className={cn('flex flex-wrap items-center', ventana ? 'gap-1' : 'mb-5 gap-3', ventana && !sinTitulo && 'mb-3')}>
+      <h1 className={cn('font-bold tracking-tight', ventana ? 'text-base' : 'text-xl md:text-2xl', sinTitulo && 'sr-only')}>{titulo}</h1>
+      {sinTitulo && enVentana}
       {ayuda && (
         <Dialog>
           <DialogTrigger asChild>
-            <Button variant="ghost" size="icon" className="size-8 text-muted-foreground" aria-label="Cómo se usa" title="Cómo se usa">
+            <Button variant="ghost" size="icon" className={cn('size-8 text-muted-foreground', sinTitulo && 'order-last')} aria-label="Cómo se usa" title="Cómo se usa">
               <CircleHelpIcon />
             </Button>
           </DialogTrigger>

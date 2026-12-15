@@ -67,16 +67,7 @@ const menuAbierto = !document.cookie.split('; ').includes(MENU + '=false')
 export function Marco({ children }: { children: React.ReactNode }) {
   const ruta = useRuta()
   if (ventana)
-    return (
-      <div className="p-3">
-        {ruta === '/chat' && (
-          <div role="status" className="mb-2 flex h-6 items-center gap-2 overflow-x-auto [scrollbar-width:none]">
-            <BarraEstado />
-          </div>
-        )}
-        {children}
-      </div>
-    )
+    return <div className="p-3">{children}</div>
   return (
     <SidebarProvider collapsible="click" defaultOpen={menuAbierto} breakpoint="md" width={208} keyboardShortcut={false} cookieName={MENU}>
       <div className="flex min-h-svh">
