@@ -374,7 +374,7 @@ impl ApplicationHandler for App {
                 if safe::catch(|| self.draw()).is_none() {
                     self.fell();
                 }
-                self.projector(el);
+                self.safe_projector(el);
             }
             _ => {}
         }
@@ -397,7 +397,7 @@ impl ApplicationHandler for App {
             } else if let Some(g) = &self.gfx
                 && g.projector.is_some()
             {
-                self.projector(el); // el proyector sigue aunque la ventana esté minimizada
+                self.safe_projector(el); // el proyector sigue aunque la ventana esté minimizada
             }
         }
         // también minimizada hay que atender atajos y pedidos
@@ -950,6 +950,14 @@ impl App {
         }
     }
 
+    /// Si el proyector falla se cierra él, no el estudio.
+    fn safe_projector(&mut self, el: &ActiveEventLoop) {
+        if safe::catch(|| self.projector(el)).is_none() {
+            self.gfx.iter_mut().for_each(|g| g.projector = None);
+            self.toast("El proyector falló y se cerró. El detalle está en rust-obs.log.", true);
+        }
+    }
+
     /// El programa a pantalla completa en otro monitor.
     fn projector(&mut self, el: &ActiveEventLoop) {
         let Some(g) = &mut self.gfx else { return };
@@ -965,7 +973,7 @@ impl App {
         let aspect = self.p.settings.width as f32 / self.p.settings.height as f32;
         let (vw, vh) = if w / h > aspect { (h * aspect, h) } else { (w, w / aspect) };
         unsafe { g.gpu.ctx.ClearRenderTargetView(&rtv, &[0., 0., 0., 1.]) };
-        g.gpu.draw_to(&rtv, [(w - vw) / 2., (h - vh) / 2., vw, vh], "copy", &[Some(srv.clone())], &[[1.; 4]], &FULL, None);
+        g.gpu.draw_to(&rtv, [(w - vw) / 2., (h - vh) / 2., vw, vh], "ps_copy", &[Some(srv.clone())], &[[1.; 4]], &FULL, None);
         let _ = unsafe { s.swap.Present(0, DXGI_PRESENT(0)) };
     }
 
