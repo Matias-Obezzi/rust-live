@@ -264,6 +264,8 @@ pub struct Docks {
 pub struct Dock {
     /// La `times` de `Docks` con la que se armó.
     made: u32,
+    /// Se carga aunque todavía no se vea.
+    pub eager: bool,
     controller: Rc<RefCell<Option<ICoreWebView2Controller>>>,
     asked: bool,
     url: String,
@@ -288,16 +290,17 @@ impl Docks {
             if !dock.host.is_invalid() {
                 let _ = unsafe { DestroyWindow(dock.host) };
             }
-            *dock = Dock { made: self.times, ..Dock::default() };
+            *dock = Dock { made: self.times, eager: dock.eager, ..Dock::default() };
         }
-        if place.is_none() && !dock.asked {
+        if place.is_none() && !dock.asked && !dock.eager {
             return;
         }
         if !self.asked {
             self.asked = true;
             let e = self.env.clone();
-            // las alertas del chat suenan sin tener que tocarlo antes
-            if let Err(e) = environment("webview-paneles", "--autoplay-policy=no-user-gesture-required", move |v| *e.borrow_mut() = Some(v)) {
+            // las alertas del chat suenan sin tener que tocarlo antes, y también con el chat atrás de otra pestaña
+            let args = "--autoplay-policy=no-user-gesture-required --disable-background-timer-throttling --disable-features=IntensiveWakeUpThrottling";
+            if let Err(e) = environment("webview-paneles", args, move |v| *e.borrow_mut() = Some(v)) {
                 crate::log(&format!("Paneles: {e}. ¿Está instalado WebView2?"));
             }
         }

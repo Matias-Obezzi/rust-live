@@ -68,7 +68,7 @@ impl App {
         let section = SECTIONS.iter().find(|s| s.1 == url).or_else(|| SECTIONS.iter().find(|s| s.1 == path));
         match path {
             "/pantallas" => return (self.tab, self.dialog) = (Tab::Screens, None),
-            "/chat" => return *self.layout.shown(Pane::Chat) = true,
+            "/chat" => return self.layout.show(Pane::Chat, true),
             "/canal" => self.open(Dialog::Channel),
             _ => {
                 let Some(s) = section else { return };

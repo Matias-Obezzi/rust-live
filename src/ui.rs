@@ -944,6 +944,7 @@ impl App {
         let above: Vec<_> = floating.iter().filter(|f| Some(f.0) != self.dialog_layer).map(|f| f.1).collect();
         let (chat, usage, screens, page) = (place(self.chat_at), place(self.usage_at), place(self.screens_at), place(self.page_at));
         let h = hwnd(window);
+        self.chat_dock.eager = ready && self.p.settings.kit.enabled && self.layout.shown(Pane::Chat);
         self.docks.show(&mut self.chat_dock, h, &kit.url("/chat"), chat, &all, round);
         self.docks.show(&mut self.usage_dock, h, &kit.url("/metricas#panel"), usage, &all, round);
         self.docks.show(&mut self.screens_dock, h, &kit.url("/pantallas"), screens, &all, round);
@@ -1061,7 +1062,10 @@ impl App {
                 ui.menu_button("Paneles", |ui| {
                     for p in [Pane::Scenes, Pane::Sources, Pane::Mixer, Pane::Platforms, Pane::Controls, Pane::Chat, Pane::Usage] {
                         if kit || !p.needs_kit() {
-                            ui.checkbox(self.layout.shown(p), p.label());
+                            let mut on = self.layout.shown(p);
+                            if ui.checkbox(&mut on, p.label()).changed() {
+                                self.layout.show(p, on);
+                            }
                         }
                     }
                     ui.separator();
@@ -1070,10 +1074,13 @@ impl App {
                     }
                 })
                 .response
-                .on_hover_text("Mostrar u ocultar paneles. Para moverlos, arrastralos de su título; para el ancho, del borde.");
+                .on_hover_text("Mostrar u ocultar paneles. Para moverlos, arrastralos de su título: en el medio de otro quedan en pestañas. Para el ancho, del borde.");
                 if kit {
                     for p in [Pane::Usage, Pane::Chat] {
-                        ui.toggle_value(self.layout.shown(p), p.label());
+                        let mut on = self.layout.shown(p);
+                        if ui.toggle_value(&mut on, p.label()).changed() {
+                            self.layout.show(p, on);
+                        }
                     }
                 }
                 let mut studio = self.p.studio;
@@ -1430,8 +1437,25 @@ impl App {
         }
         let placed = self.layout.arrange(area, kit);
         ui.scope_builder(UiBuilder::new().max_rect(placed.center), |ui| self.previews(ui));
-        for &(pane, r) in &placed.panes {
+        for crate::panes::Spot { front, tabs, rect } in &placed.spots {
+            let (pane, mut r) = (*front, *rect);
             ui.painter().rect_filled(r, 10, CARD);
+            if tabs.len() > 1 {
+                let strip = r.with_min_y(r.bottom() - 28.);
+                r.max.y = strip.top();
+                let wide = (strip.width() / tabs.len() as f32).min(130.);
+                for (i, &tab) in tabs.iter().enumerate() {
+                    let t = Rect::from_min_size(strip.min + vec2(i as f32 * wide, 0.), vec2(wide, strip.height())).shrink2(vec2(3., 3.));
+                    let resp = grab(ui.interact(t, ui.id().with(("pestaña", tab)), Sense::click_and_drag()), tab);
+                    let fill = if tab == pane { ACCENT.gamma_multiply(0.45) } else if resp.hovered() { FIELD } else { Color32::TRANSPARENT };
+                    ui.painter().rect_filled(t, 6, fill);
+                    let text = egui::Label::new(RichText::new(tab.label()).color(if tab == pane { Color32::WHITE } else { DIM })).truncate();
+                    ui.scope_builder(UiBuilder::new().max_rect(t.shrink2(vec2(4., 0.))).layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight)), |ui| ui.add(text));
+                    if resp.clicked() {
+                        self.layout.bring(tab);
+                    }
+                }
+            }
             // estos no tienen título: se agarran de la tirita de arriba
             let bare = matches!(pane, Pane::Controls | Pane::Chat | Pane::Usage);
             let body = if bare { r.with_min_y(r.top() + 14.) } else { r.shrink(10.) };
@@ -1462,19 +1486,15 @@ impl App {
 
         if let (Some(pane), Some(at)) = (DragAndDrop::payload::<Pane>(ui.ctx()), ui.input(|i| i.pointer.latest_pos())) {
             let target = self.layout.target(&placed, *pane, at);
-            // van en capas propias, para verse también encima de las páginas web
-            let layer = |id: &str, at: Pos2| egui::Area::new(egui::Id::new(id)).order(egui::Order::Foreground).interactable(false).constrain(false).fixed_pos(at);
-            if let Some((_, _, r)) = target {
-                layer("lugar", r.min).show(ui.ctx(), |ui| {
+            if let Some((_, r)) = target {
+                // en una capa propia, para verse también encima de las páginas web
+                egui::Area::new("lugar".into()).order(egui::Order::Foreground).interactable(false).constrain(false).fixed_pos(r.min).show(ui.ctx(), |ui| {
                     ui.allocate_exact_size(r.size(), Sense::hover());
                     ui.painter().rect(r, 10, ACCENT.gamma_multiply(0.35), Stroke::new(2., ACCENT), egui::StrokeKind::Inside);
                 });
             }
-            layer("llevando", at + vec2(14., 10.)).show(ui.ctx(), |ui| {
-                egui::Frame::new().fill(FIELD).stroke(Stroke::new(1., ACCENT)).corner_radius(8).inner_margin(8).show(ui, |ui| ui.label(bold(pane.label())));
-            });
-            if let (true, Some((side, i, _))) = (ui.input(|i| i.pointer.any_released()), target) {
-                self.layout.place(*pane, side, i);
+            if let (true, Some((to, _))) = (ui.input(|i| i.pointer.any_released()), target) {
+                self.layout.place(*pane, to);
             }
         }
         placed.center
@@ -1952,7 +1972,7 @@ pub fn shift<T>(list: &mut Vec<T>, moved: Option<(usize, usize)>) {
 /// El título o la tirita de donde se agarra un panel.
 fn grab(r: egui::Response, pane: Pane) -> egui::Response {
     r.dnd_set_drag_payload(pane);
-    r.on_hover_cursor(CursorIcon::Grab).on_hover_text("Arrastrá para mover este panel")
+    r.on_hover_cursor(CursorIcon::Grab)
 }
 
 fn head(ui: &mut Ui, pane: Pane, buttons: impl FnOnce(&mut Ui)) {
