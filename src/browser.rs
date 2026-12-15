@@ -11,18 +11,18 @@ use std::time::{Duration, Instant};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler, CoreWebView2EnvironmentOptions, CreateCoreWebView2CompositionControllerCompletedHandler,
-    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, ProcessFailedEventHandler,
+    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, NavigationCompletedEventHandler, ProcessFailedEventHandler,
     WebMessageReceivedEventHandler, take_pwstr,
 };
 use windows::Graphics::Capture::GraphicsCaptureItem;
 use windows::System::DispatcherQueueController;
 use windows::UI::Composition::{Compositor, ContainerVisual};
-use windows::Win32::Foundation::{E_POINTER, HWND, RECT};
+use windows::Win32::Foundation::{COLORREF, E_POINTER, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::WinRT::{CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT, DispatcherQueueOptions};
-use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, RGN_DIFF, SetWindowRgn};
+use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, RGN_DIFF, SetWindowRgn};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, QS_ALLINPUT, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER,
-    SetWindowPos, ShowWindow, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, QS_ALLINPUT, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER,
+    RegisterClassW, SetWindowPos, ShowWindow, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
 };
 use windows::core::{Error, HSTRING, Interface, PCWSTR, PWSTR, Result, w};
 use windows_numerics::Vector2;
@@ -260,6 +260,20 @@ pub struct Docks {
     times: u32,
 }
 
+/// Con el fondo de los paneles: el de las ventanas comunes es claro, y se llega a ver antes que la página.
+fn dock_class() -> PCWSTR {
+    static MADE: std::sync::Once = std::sync::Once::new();
+    unsafe extern "system" fn plain(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        unsafe { DefWindowProcW(h, m, wp, lp) }
+    }
+    let name = w!("RustObsPanel");
+    MADE.call_once(|| unsafe {
+        let brush = CreateSolidBrush(COLORREF(0x15_10_10)); // azul, verde, rojo
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(plain), lpszClassName: name, hbrBackground: brush, ..Default::default() });
+    });
+    name
+}
+
 #[derive(Default)]
 pub struct Dock {
     /// La `times` de `Docks` con la que se armó.
@@ -270,6 +284,9 @@ pub struct Dock {
     asked: bool,
     url: String,
     shown: Option<[i32; 4]>,
+    /// La primera página ya cargó. Antes no se muestra: se vería un pantallazo.
+    ready: Rc<Cell<bool>>,
+    visible: bool,
     /// La página va en una ventana propia, para poder recortarla.
     host: HWND,
     holes: Vec<[i32; 4]>,
@@ -307,11 +324,11 @@ impl Docks {
         if let (false, Some(env)) = (dock.asked, self.env.borrow().as_ref()) {
             dock.asked = true;
             let style = WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
-            match unsafe { CreateWindowExW(Default::default(), w!("STATIC"), PCWSTR::null(), style, 0, 0, 1, 1, Some(parent), None, None, None) } {
+            match unsafe { CreateWindowExW(Default::default(), dock_class(), PCWSTR::null(), style, 0, 0, 1, 1, Some(parent), None, None, None) } {
                 Ok(h) => dock.host = h,
                 Err(e) => return crate::log(&format!("Paneles: {e}")),
             }
-            let (slot, broken, said) = (dock.controller.clone(), self.broken.clone(), self.said.clone());
+            let (slot, broken, said, ready) = (dock.controller.clone(), self.broken.clone(), self.said.clone(), dock.ready.clone());
             let done = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |r, c| {
                 r?;
                 if let Some(c) = &c {
@@ -323,7 +340,12 @@ impl Docks {
                         said.borrow_mut().push(take_pwstr(text));
                         Ok(())
                     }));
+                    let loaded = NavigationCompletedEventHandler::create(Box::new(move |_, _| {
+                        ready.set(true); // también si falló: que se vea por qué
+                        Ok(())
+                    }));
                     unsafe {
+                        web.add_NavigationCompleted(&loaded, &mut 0)?;
                         web.add_WebMessageReceived(&heard, &mut 0)?;
                         // sin esto, cada página parpadea en blanco al abrir
                         c.cast::<ICoreWebView2Controller2>()?.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 255, R: 0x10, G: 0x10, B: 0x15 })?;
@@ -344,8 +366,12 @@ impl Docks {
                     let _ = SetWindowPos(dock.host, None, left, top, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
                     let _ = c.SetBounds(RECT { left: 0, top: 0, right: w, bottom: h });
                 }
-                let _ = ShowWindow(dock.host, if place.is_some() { SW_SHOWNA } else { SW_HIDE });
-                let _ = c.SetIsVisible(place.is_some());
+            }
+            let visible = place.is_some() && dock.ready.get();
+            if visible != dock.visible {
+                dock.visible = visible;
+                let _ = c.SetIsVisible(visible);
+                let _ = ShowWindow(dock.host, if visible { SW_SHOWNA } else { SW_HIDE });
             }
             if let Some([left, top, right, bottom]) = place {
                 let holes: Vec<_> = holes
