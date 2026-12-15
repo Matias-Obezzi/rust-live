@@ -2,7 +2,7 @@
 
 Estudio de streaming y grabación para Windows 10/11, hecho en Rust: escenas, multistream, delay, chat y bot en una sola app.
 
-- **Fuentes**: pantalla, ventana o juego, cámara, navegador (con transparencia), imagen, carrusel, video/audio/URL, texto, color, micrófono,
+- **Fuentes**: pantalla, ventana o juego, juego por inyección (necesita OBS instalado), cámara, navegador (con transparencia), imagen, carrusel, video/audio/URL, texto, color, micrófono,
   audio del escritorio, audio de una aplicación y escenas adentro de escenas.
 - **Efectos de video** de OBS: LUT, croma, clave de color, clave luma, corrección de color, desplazamiento, enfoque, escala, máscara,
   mapeo HDR, recorte, retardo de procesamiento y de video. También por escena, con modos de mezcla por fuente.
@@ -65,8 +65,13 @@ cualquier programa que corras acá puede usarlo.
 
 ## Lo que OBS tiene y esto no
 
-Cámara virtual, filtros de NVIDIA Broadcast, Speex, VST 3, captura de juegos por inyección (usa la captura de Windows),
-interactuar con una fuente de navegador y transiciones al mostrar u ocultar una fuente. El retardo de video llega a 500 ms y se transmite en H.264.
+Cámara virtual, filtros de NVIDIA Broadcast, Speex, VST 3, interactuar con una fuente de navegador y transiciones al mostrar u ocultar una fuente. El retardo de video llega a 500 ms y se transmite en H.264.
+
+## Captura de juego
+
+**Captura de ventana o juego** alcanza para casi todo. **Captura de juego (con OBS)** es para los que corren en pantalla completa exclusiva: mete en
+el juego el gancho de OBS, usado desde donde está instalado. Muestra el juego sin el cursor. En los que tienen anticheat usá la primera: pueden bloquear la otra
+o tomarla como trampa.
 
 ## Cómo está hecho
 

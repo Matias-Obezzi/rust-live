@@ -35,7 +35,7 @@ const FIELD: Color32 = Color32::from_rgb(0x24, 0x24, 0x2f);
 pub const DIM: Color32 = Color32::from_rgb(0x9a, 0x9a, 0xab);
 pub const RED: Color32 = Color32::from_rgb(0xf0, 0x52, 0x52);
 const GREEN: Color32 = Color32::from_rgb(0x34, 0xd3, 0x99);
-const YELLOW: Color32 = Color32::from_rgb(0xfb, 0xbf, 0x24);
+pub const YELLOW: Color32 = Color32::from_rgb(0xfb, 0xbf, 0x24);
 
 /// Íconos de "Segoe MDL2 Assets", que viene con Windows.
 pub fn icon(c: char) -> RichText {

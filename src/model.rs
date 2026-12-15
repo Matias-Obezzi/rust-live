@@ -272,6 +272,8 @@ pub enum Kind {
     Display { monitor: String, cursor: bool, hdr: bool },
     /// `title` y `exe` para encontrarla de nuevo si se cierra y vuelve.
     Window { title: String, exe: String, cursor: bool, client: bool },
+    /// Con el gancho de OBS metido en el juego.
+    Game { title: String, exe: String },
     Camera { device: String, width: u32, height: u32, fps: u32, deinterlace: bool },
     Media { path: String, looped: bool, restart: bool, deinterlace: bool, hw: bool, speed: f32 },
     Image { path: String },
@@ -292,6 +294,7 @@ impl Kind {
         vec![
             Kind::Display { monitor: String::new(), cursor: true, hdr: false },
             Kind::Window { title: String::new(), exe: String::new(), cursor: true, client: true },
+            Kind::Game { title: String::new(), exe: String::new() },
             Kind::Camera { device: String::new(), width: 0, height: 0, fps: 0, deinterlace: false },
             Kind::Browser { url: "https://".into(), w: 1920, h: 1080, css: css.into(), reload: false, mute: false },
             Kind::Image { path: String::new() },
@@ -308,6 +311,7 @@ impl Kind {
         match self {
             Kind::Display { .. } => "Captura de pantalla",
             Kind::Window { .. } => "Captura de ventana o juego",
+            Kind::Game { .. } => "Captura de juego (con OBS)",
             Kind::Camera { .. } => "Cámara o capturadora",
             Kind::Media { .. } => "Video, audio o URL",
             Kind::Image { .. } => "Imagen",

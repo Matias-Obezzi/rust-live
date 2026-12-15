@@ -29,6 +29,7 @@ float4 premul(float3 rgb, float a) { a = saturate(a); return float4(saturate(rgb
 float4 inside(Texture2D t, float2 uv) { return all(uv >= 0 && uv <= 1) ? t.Sample(lin, uv) : 0; }
 
 float4 ps_copy(V i) : SV_Target { return t0.Sample(lin, i.uv); }
+float4 ps_opaque(V i) : SV_Target { return float4(t0.Sample(lin, i.uv).rgb, 1); }
 float4 ps_border(V i) : SV_Target { return inside(t0, i.uv); }
 float4 ps_solid(V i) : SV_Target { return p0; }
 float4 ps_wrap(V i) : SV_Target { return t0.Sample(wrap, i.uv); }

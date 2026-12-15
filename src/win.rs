@@ -60,6 +60,10 @@ pub fn resize_client(h: HWND, w: i32, hh: i32) {
     }
 }
 
+pub fn is_open(h: isize) -> bool {
+    unsafe { IsWindow(Some(HWND(h as _))).as_bool() }
+}
+
 pub fn is_visible(h: HWND) -> bool {
     unsafe { IsWindowVisible(h).as_bool() }
 }

@@ -2,6 +2,7 @@
 use crate::audio::STINGER;
 use crate::browser::Page;
 use crate::capture::{self, Capture};
+use crate::game::{Game, Hook};
 use crate::filters::{FxState, load_image};
 use crate::gpu::{FULL, Gpu, RGBA, Srv, Tex, region};
 use crate::model::*;
@@ -21,6 +22,8 @@ use windows::core::Result;
 enum Imp {
     None,
     Capture(Box<Capture>),
+    /// La ventana del juego, el gancho entrando en otro hilo, y la captura. Si no se pudo, espera a que el juego se abra de nuevo.
+    Game(isize, Option<Receiver<std::result::Result<Hook, String>>>, Option<Game>),
     /// La que se muestra, y la próxima abriéndose en otro hilo.
     Video(Option<Video>, Option<Receiver<std::result::Result<Video, String>>>),
     Browser(Page, Option<Box<Capture>>),
@@ -39,6 +42,8 @@ struct Live {
     fx: HashMap<Id, FxState>,
     tone: Option<Tex>,
     visible: bool,
+    /// Se la ve al aire o en la vista previa.
+    used: bool,
     retry: Instant,
     /// Veces seguidas que se cayó.
     falls: u32,
@@ -46,7 +51,7 @@ struct Live {
 
 impl Live {
     fn new(kind: Kind) -> Live {
-        Live { kind, imp: Imp::None, raw: None, out: None, fx: HashMap::new(), tone: None, visible: false, retry: Instant::now(), falls: 0 }
+        Live { kind, imp: Imp::None, raw: None, out: None, fx: HashMap::new(), tone: None, visible: false, used: false, retry: Instant::now(), falls: 0 }
     }
 
     fn open(&mut self, gpu: &Gpu) {
@@ -67,6 +72,12 @@ impl Live {
                     Ok(c) => self.imp = Imp::Capture(Box::new(c)),
                     Err(e) => fail(&format!("Captura de ventana: {e}")),
                 }
+            }
+            // recién cuando se la ve: no se entra a un juego por una fuente olvidada en otra escena
+            Kind::Game { title, exe } if self.used && !safe::mode() => {
+                let Some(h) = win::find_window(title, exe) else { return };
+                let h = h.0 as isize;
+                self.imp = Imp::Game(h, Some(spawn(move || Hook::attach(h))), None);
             }
             Kind::Camera { device, width, height, fps, deinterlace } if !device.is_empty() => {
                 let (d, mode, di) = (device.clone(), (*width, *height, *fps), *deinterlace);
@@ -138,6 +149,25 @@ impl Live {
                 self.raw = c.tex.clone();
                 if !c.still_open() {
                     (self.imp, self.raw) = (Imp::None, None); // se busca de nuevo hasta que vuelva
+                }
+            }
+            Imp::Game(window, opening, game) => {
+                let error = |e| sh.send(crate::Cmd::Error(e));
+                if let Some(Ok(r)) = opening.as_ref().map(|o| o.try_recv()) {
+                    *opening = None;
+                    match r {
+                        Ok(h) => *game = Some(Game::new(h, *window)),
+                        Err(e) => error(e),
+                    }
+                }
+                if let Some(g) = game {
+                    if let Err(e) = g.poll(gpu) {
+                        error(e);
+                    }
+                    self.raw = g.tex.clone();
+                }
+                if !win::is_open(*window) || game.as_ref().is_some_and(|g| !g.still_open()) {
+                    (self.imp, self.raw) = (Imp::None, None);
                 }
             }
             Imp::Video(current, next) => {
@@ -217,7 +247,7 @@ impl Live {
             self.out = None;
             return Ok(());
         };
-        let hdr = matches!(&self.imp, Imp::Capture(c) if c.hdr);
+        let hdr = matches!(&self.imp, Imp::Capture(c) if c.hdr) || matches!(&self.imp, Imp::Game(_, _, Some(g)) if g.hdr);
         let raw = if hdr { self.tonemap(gpu, &raw, &s.fx)? } else { raw };
         self.out = Some(chain(gpu, &s.fx, &mut self.fx, raw, dt, fps)?);
         Ok(())
@@ -357,10 +387,11 @@ impl Engine {
                 l.activate();
             }
             l.visible = visible;
+            l.used = used.contains(&s.id);
             // cada fuente por separado: si una falla, las demás se siguen viendo
             let r = safe::catch(|| {
                 l.tick(&self.gpu, &self.painter, s.id, sh)?;
-                if used.contains(&s.id) { l.filter(&self.gpu, s, dt, p.settings.fps) } else { Ok(()) }
+                if l.used { l.filter(&self.gpu, s, dt, p.settings.fps) } else { Ok(()) }
             });
             match r {
                 Some(Ok(())) if l.falls > 0 && l.retry.elapsed() > Duration::from_secs(60) => l.falls = 0,

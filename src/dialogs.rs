@@ -665,6 +665,19 @@ fn resolution(ui: &mut Ui, name: &str, w: &mut u32, h: &mut u32) {
 
 // -------------------------------------------------------------------- formularios
 
+fn window_row(ui: &mut Ui, name: &str, title: &mut String, exe: &mut String, l: &Lists) {
+    ui.label(name);
+    let shown = if exe.is_empty() { "Elegí una ventana".into() } else { format!("{title} — {exe}") };
+    egui::ComboBox::from_id_salt("ventana").selected_text(shown).width(280.).truncate().show_ui(ui, |ui| {
+        for w in &l.windows {
+            if ui.selectable_label(w.title == *title && w.exe == *exe, format!("{} — {}", w.title, w.exe)).clicked() {
+                (*title, *exe) = (w.title.clone(), w.exe.clone());
+            }
+        }
+    });
+    ui.end_row();
+}
+
 fn kind_form(ui: &mut Ui, k: &mut Kind, l: &Lists, shared: &Arc<Mutex<Lists>>) {
     match k {
         Kind::Display { monitor, cursor, hdr } => {
@@ -673,18 +686,19 @@ fn kind_form(ui: &mut Ui, k: &mut Kind, l: &Lists, shared: &Arc<Mutex<Lists>>) {
             check(ui, "La pantalla está en HDR", hdr);
         }
         Kind::Window { title, exe, cursor, client } => {
-            ui.label("Ventana");
-            let shown = if exe.is_empty() { "Elegí una ventana".into() } else { format!("{title} — {exe}") };
-            egui::ComboBox::from_id_salt("ventana").selected_text(shown).width(280.).truncate().show_ui(ui, |ui| {
-                for w in &l.windows {
-                    if ui.selectable_label(w.title == *title && w.exe == *exe, format!("{} — {}", w.title, w.exe)).clicked() {
-                        (*title, *exe) = (w.title.clone(), w.exe.clone());
-                    }
-                }
-            });
-            ui.end_row();
+            window_row(ui, "Ventana", title, exe, l);
             check(ui, "Mostrar el cursor", cursor);
             check(ui, "Solo el contenido, sin bordes", client);
+        }
+        Kind::Game { title, exe } => {
+            window_row(ui, "Juego", title, exe, l);
+            ui.label("");
+            ui.vertical(|ui| {
+                ui.set_max_width(420.);
+                ui.label("Sirve para juegos en pantalla completa que la captura de ventana no toma. Mete en el juego la captura de OBS, que tiene que estar instalado.");
+                ui.colored_label(crate::ui::YELLOW, "En juegos con anticheat (Valorant, CS2, Fortnite…) usá «Captura de ventana o juego»: pueden bloquearla o tomarla como trampa.");
+            });
+            ui.end_row();
         }
         Kind::Camera { device, width, height, fps, deinterlace } => {
             let before = device.clone();

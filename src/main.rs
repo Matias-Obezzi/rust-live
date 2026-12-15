@@ -11,6 +11,7 @@ mod dsp;
 mod edit;
 mod engine;
 mod filters;
+mod game;
 mod gpu;
 mod guardian;
 mod kit;
