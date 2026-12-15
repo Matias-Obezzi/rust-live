@@ -1,6 +1,6 @@
-//! MCP para agentes de IA: ver, crear, cambiar y borrar las pantallas, y leer los datos en vivo. Cada pedido es un POST con un
-//! mensaje JSON-RPC a http://127.0.0.1:8080/mcp. Las herramientas y sus textos están en mcp.json.
-use super::{Res, VERSION, screens, str_of};
+//! MCP para agentes de IA: ver y cambiar el estudio (escenas, fuentes, filtros, ajustes), Stream Kit y las pantallas. Cada pedido es
+//! un POST con un mensaje JSON-RPC a http://127.0.0.1:8080/mcp. Las herramientas y sus textos están en mcp.json.
+use super::{Res, VERSION, botcfg, call, channel, scenes, screens, str_of};
 use serde_json::{Value, json};
 use std::sync::LazyLock;
 
@@ -38,8 +38,64 @@ fn run(name: &str, args: &Value, port: u16) -> Res<Value> {
         "ver_temas" => screens::themes().into(),
         "guardar_temas" => screens::save_themes(&args["temas"])?,
         "datos_en_vivo" => screens::live_data(),
+        "ver_estudio" => studio("ver", args)?,
+        "ver_opciones" => studio("opciones", args)?,
+        "cambiar_estudio" => studio("cambiar", args)?,
+        "accion_estudio" => studio("accion", args)?,
+        "captura" => studio("captura", args)?,
+        "ver_estado" => json!({
+            "estudio": studio("estado", args).unwrap_or_else(|e| json!({ "error": e })),
+            "emision": core("GET", "/api/state", &Value::Null).unwrap_or_else(|e| json!({ "error": e })),
+            "bot": botcfg::state()["bot"],
+        }),
+        "ver_stream_kit" => {
+            let s = core("GET", "/api/state", &Value::Null)?;
+            json!({ "delay": s["filler"], "videos": s["files"], "destinos": s["destinations"], "prioridad": s["prioridad"],
+                    "bot": botcfg::state()["config"], "presets": channel::presets(), "escenas": scenes::read()["reglas"] })
+        }
+        "cambiar_stream_kit" => change(str_of(args, "que"), &args["datos"])?,
+        "ver_canal" => channel::read(),
+        "buscar_categoria" => channel::search(str_of(args, "texto")),
         _ => return Err("No existe esa herramienta.".into()),
     })
+}
+
+fn studio(path: &str, args: &Value) -> Res<Value> {
+    let body = if args.is_null() { json!({}) } else { args.clone() };
+    call("mando", "POST", &format!("/{path}"), &body).map_err(|e| if e.starts_with("no contesta") { format!("El estudio {e}") } else { e })
+}
+
+fn core(method: &str, path: &str, body: &Value) -> Res<Value> {
+    call("nucleo", method, path, body).map_err(|e| if e.starts_with("no contesta") { format!("El núcleo de transmisión {e}") } else { e })
+}
+
+/// Las cuentas y los logins no están: son de la persona.
+fn change(what: &str, data: &Value) -> Res<Value> {
+    if !data.is_object() {
+        return Err("datos tiene que ser un objeto.".into());
+    }
+    match what {
+        "delay" => core("POST", "/api/settings", data).map(|_| json!({ "listo": false, "aviso": "El video se está preparando: en unos segundos ver_stream_kit muestra lo nuevo." })),
+        "prioridad" => core("POST", "/api/destinations/prioridad", data),
+        "destino_agregar" => core("POST", "/api/destinations/add", data),
+        "destino_cambiar" => core("POST", "/api/destinations/update", data),
+        "destino_prender" => core("POST", "/api/destinations/enable", data),
+        "destino_bitrate" => core("POST", "/api/destinations/bitrate", data),
+        "destino_borrar" => core("POST", "/api/destinations/delete", data),
+        "bot" => {
+            // lo que no viene queda como está
+            let mut all = botcfg::state()["config"].clone();
+            for (k, v) in data.as_object().unwrap() {
+                *all.get_mut(k).ok_or(format!("El bot no tiene «{k}»."))? = v.clone();
+            }
+            botcfg::save(&all).map(|c| json!({ "cambio": c }))
+        }
+        "titulo" => channel::save(data),
+        "preset" => channel::save_preset(data).map(|_| channel::presets().into()),
+        "preset_borrar" => channel::delete_preset(str_of(data, "nombre")).map(|_| channel::presets().into()),
+        "escenas" => scenes::save(data).map(|_| scenes::read()["reglas"].clone()),
+        _ => Err("No conozco ese «que».".into()),
+    }
 }
 
 /// Un mensaje JSON-RPC. `None` si era una notificación: no lleva respuesta.
@@ -53,7 +109,7 @@ pub fn answer(m: &Value, port: u16) -> Option<Value> {
     match method {
         "initialize" => {
             let version = VERSIONS.iter().find(|v| p["protocolVersion"] == **v).unwrap_or(&VERSIONS[0]);
-            ok(json!({ "protocolVersion": version, "capabilities": { "tools": {} }, "serverInfo": { "name": "stream-kit", "title": "Stream Kit", "version": VERSION },
+            ok(json!({ "protocolVersion": version, "capabilities": { "tools": {} }, "serverInfo": { "name": "rust-obs", "title": "Rust OBS", "version": VERSION },
                 "instructions": format!("{} Guía completa, con cada pieza y sus opciones: http://127.0.0.1:{port}/llms.txt", str_of(&TEXTS, "instrucciones")) }))
         }
         "ping" => ok(json!({})),
@@ -67,6 +123,7 @@ pub fn answer(m: &Value, port: u16) -> Option<Value> {
                 return bad(-32602, "Los argumentos van como un objeto.".into());
             }
             ok(match run(name, args, port) {
+                Ok(r) if r["jpeg"].is_string() => json!({ "content": [{ "type": "image", "data": r["jpeg"], "mimeType": "image/jpeg" }] }),
                 Ok(r) => json!({ "content": [{ "type": "text", "text": r.to_string() }] }),
                 Err(e) => json!({ "content": [{ "type": "text", "text": e }], "isError": true }),
             })
@@ -88,11 +145,13 @@ mod tests {
         assert!(answer(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }), 8080).is_none());
         assert_eq!(answer(&json!([]), 8080).unwrap()["error"]["code"], -32600);
         assert_eq!(ask("otro", json!({}))["error"]["code"], -32601);
-        assert_eq!(ask("tools/list", json!({}))["result"]["tools"].as_array().unwrap().len(), 10);
+        assert_eq!(ask("tools/list", json!({}))["result"]["tools"].as_array().unwrap().len(), 20);
         let call = |name: &str, args: Value| {
             let r = ask("tools/call", json!({ "name": name, "arguments": args }))["result"].clone();
             (r["isError"] == true, str_of(&r["content"][0], "text").to_string())
         };
+        assert!(call("cambiar_estudio", json!({ "cambios": [] })).1.contains("El estudio no contesta"));
+        assert!(call("cambiar_stream_kit", json!({ "que": "bot", "datos": { "clave": 1 } })).1.contains("no tiene «clave»"));
         let (failed, text) = call("guardar_pantalla", json!({ "pantalla": { "nombre": "MCP", "piezas": [{ "tipo": "chat", "x": 0, "y": 0, "w": 400, "h": 300 }] } }));
         assert!(!failed, "{text}");
         let p: Value = serde_json::from_str(&text).unwrap();

@@ -5,7 +5,7 @@ use crate::edit;
 use crate::gpu::{FULL, Gpu, Srv};
 use crate::model::*;
 use crate::output::{self, Output};
-use crate::{Cmd, Shared, dsp, kit, log, safe, streamkit, win};
+use crate::{Cmd, agent, Shared, dsp, kit, log, safe, streamkit, win};
 use egui::{Align2, Color32, FontFamily, FontId, Panel, Pos2, Rect, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -463,7 +463,7 @@ impl App {
 
     /// Lo que corre siempre, se vea la ventana o no.
     fn tick(&mut self) {
-        let mut waiting = vec![];
+        let (mut waiting, mut answers) = (vec![], vec![]);
         while let Ok(c) = self.rx.try_recv() {
             match c {
                 Cmd::Do(a) => self.act(a),
@@ -482,12 +482,14 @@ impl App {
                 Cmd::Error(e) => self.toast(e, true),
                 Cmd::Info(e) => self.toast(e, false),
                 Cmd::Done(tx) => waiting.push(tx),
+                Cmd::Agent(v, tx) => answers.push((self.agent(&v), tx)),
             }
         }
         self.hotkeys();
         self.autofit();
         self.publish();
         waiting.iter().for_each(|tx| _ = tx.try_send(()));
+        answers.into_iter().for_each(|(r, tx)| _ = tx.try_send(r));
         if self.polled.elapsed() > Duration::from_millis(500) {
             self.polled = Instant::now();
             self.watch_outputs();
@@ -680,6 +682,60 @@ impl App {
             Action::Delay => self.kit("/api/delay", json!({})),
             Action::Live => self.kit("/api/live", json!({})),
         }
+    }
+
+    /// Un pedido de un agente de IA.
+    fn agent(&mut self, v: &Value) -> kit::Res<Value> {
+        let (recording, replaying) = (self.again[0].is_some(), self.again[1].is_some());
+        let paused = self.sh.outputs.lock().paused;
+        let order = kit::str_of(v, "accion");
+        match kit::str_of(v, "pedido") {
+            "estado" => {
+                let scene = |id: Id| self.p.scene(id).map(|s| s.name.clone());
+                return Ok(json!({
+                    "transmitiendo": self.streaming, "reconectando": self.retry.is_some(), "grabando": recording, "grabacion_pausada": paused,
+                    "repeticion": replaying, "escena_al_aire": scene(self.p.program), "modo_estudio": self.p.studio,
+                    "escena_en_preparacion": self.p.studio.then(|| scene(self.p.preview)),
+                }));
+            }
+            "cambiar" => {
+                let busy = self.sh.outputs.lock().any();
+                self.p = agent::edit(&self.p, &v["cambios"], busy)?;
+                self.toast("Un agente cambió el estudio. Con Ctrl+Z se deshace.", false);
+                let name = |id: &Id| self.p.source(*id).map(|s| s.name.clone());
+                let scenes: Vec<_> = self.p.scenes.iter().map(|s| json!({ "id": s.id, "name": s.name, "items": s.items.iter().map(|i| name(&i.source)).collect::<Vec<_>>() })).collect();
+                return Ok(json!({ "listo": true, "program": self.p.program, "scenes": scenes }));
+            }
+            _ => {}
+        }
+        let only = |ok: bool, why: &str| if ok { Ok(()) } else { Err(why.to_string()) };
+        match order {
+            "transmitir" => only(!self.streaming, "Ya está transmitiendo.").map(|_| self.act(Action::ToggleStream)),
+            "cortar_transmision" => only(self.streaming, "No está transmitiendo.").map(|_| self.act(Action::ToggleStream)),
+            "grabar" => only(!recording, "Ya está grabando.").map(|_| self.act(Action::ToggleRecord)),
+            "cortar_grabacion" => only(recording, "No está grabando.").map(|_| self.act(Action::ToggleRecord)),
+            "pausar_grabacion" => only(recording && !paused, "No hay una grabación en marcha.").map(|_| self.act(Action::TogglePause)),
+            "seguir_grabacion" => only(paused, "La grabación no está pausada.").map(|_| self.act(Action::TogglePause)),
+            "prender_repeticion" => only(!replaying, "La repetición ya está prendida.").map(|_| self.act(Action::ToggleReplay)),
+            "apagar_repeticion" => only(replaying, "La repetición ya está apagada.").map(|_| self.act(Action::ToggleReplay)),
+            "guardar_repeticion" => only(replaying, "La repetición está apagada.").map(|_| self.act(Action::SaveReplay)),
+            "pasar_al_aire" => only(self.p.studio, "El modo estudio está apagado: para cambiar de escena, cambiá /program.").map(|_| self.act(Action::Transition)),
+            "guardar_captura" => {
+                self.act(Action::Screenshot);
+                Ok(())
+            }
+            "activar_delay" => kit::call("nucleo", "POST", "/api/delay", &Value::Null).map(|_| ()),
+            "volver_en_vivo" => kit::call("nucleo", "POST", "/api/live", &Value::Null).map(|_| ()),
+            "deshacer" => only(!self.undo.is_empty(), "No hay nada para deshacer.").map(|_| self.step(true)),
+            "rehacer" => only(!self.redo.is_empty(), "No hay nada para rehacer.").map(|_| self.step(false)),
+            "reiniciar_fuente" => {
+                let s = self.p.sources.iter().find(|s| v["fuente"] == s.name.as_str()).ok_or("No hay una fuente con ese nombre.")?;
+                self.sh.restart.lock().push(s.id);
+                Ok(())
+            }
+            _ => Err("No conozco esa acción.".into()),
+        }
+        .map(|_| json!({ "listo": true }))
     }
 
     /// Un pedido al núcleo de Stream Kit, sin frenar la ventana.

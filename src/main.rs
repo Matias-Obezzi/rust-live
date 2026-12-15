@@ -1,6 +1,7 @@
 //! Rust OBS: estudio de streaming para Windows.
 #![windows_subsystem = "windows"]
 
+mod agent;
 mod audio;
 mod browser;
 mod capture;
@@ -40,6 +41,8 @@ pub enum Cmd {
     VstState { source: Id, filter: Id, state: String },
     Error(String),
     Info(String),
+    /// Lo que pide un agente por el MCP: solo la interfaz sabe qué está andando.
+    Agent(serde_json::Value, std::sync::mpsc::SyncSender<kit::Res<serde_json::Value>>),
     /// Avisa cuando todo lo mandado antes ya está aplicado.
     Done(std::sync::mpsc::SyncSender<()>),
 }
@@ -176,6 +179,7 @@ fn studio() {
     safe::keep("Guardián", guardian::watch);
     let s = sh.clone();
     safe::keep("Vigía", move || watchdog(&s));
+    agent::serve(&sh);
     let each: [(&str, fn(&Arc<Shared>)); 4] = [("Motor de video", engine::run), ("Audio", audio::run), ("obs-websocket", obsws::run), ("Estado de Stream Kit", streamkit::run)];
     for (name, f) in each {
         let sh = sh.clone();
