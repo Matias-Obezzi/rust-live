@@ -1,0 +1,60 @@
+# Rust OBS
+
+Estudio de streaming y grabación para Windows 10/11, hecho en Rust, con [Stream Kit](https://github.com/Matias-Obezzi/stream-kit) adentro.
+
+- **Fuentes**: pantalla, ventana o juego, cámara, navegador (con transparencia), imagen, carrusel, video/audio/URL, texto, color, micrófono,
+  audio del escritorio, audio de una aplicación y escenas adentro de escenas.
+- **Efectos de video** de OBS: LUT, croma, clave de color, clave luma, corrección de color, desplazamiento, enfoque, escala, máscara,
+  mapeo HDR, recorte, retardo de procesamiento y de video. También por escena, con modos de mezcla por fuente.
+- **Efectos de sonido** de OBS: RNNoise, puerta de ruido, ganancia, compresor (con sidechain), limitador, expansor, compresor ascendente,
+  ecualizador de 3 bandas, invertir polaridad y plugins VST 2.
+- **Transiciones**: corte, desvanecimiento, deslizar, barrer, por color, por luma y con video (stinger).
+- **Salidas**: transmisión, grabación con hasta 6 pistas, repetición instantánea, pista VOD aparte para Twitch y proyector.
+- **Stream Kit**: multistream, delay a demanda, chat unificado, bot, título y categoría, pantallas. Todo desde la misma ventana.
+- **obs-websocket 5**: Stream Deck y otros controles se conectan como a OBS (los pedidos más usados, no todos).
+
+## Usarlo
+
+Necesita `ffmpeg` (`winget install ffmpeg`, o `ffmpeg.exe` y `ffprobe.exe` al lado de `rust-obs.exe`) y WebView2, que ya viene con Windows 11.
+
+Para armar la carpeta que anda en cualquier PC (pide Rust y Node):
+
+```powershell
+.\build.ps1
+```
+
+Queda en `dist\rust-obs`: un solo `rust-obs.exe`. Tus escenas, las sesiones y los registros se guardan en `%USERPROFILE%\.rust-obs`.
+
+Si ya usabas Stream Kit aparte: cerralo y, en Ajustes → Stream Kit, tocá «Traer los datos de otro Stream Kit…» y elegí su carpeta `datos`.
+No abras los dos a la vez: compartirían las mismas sesiones de Twitch y Kick.
+
+## Si algo se cae
+
+Cada parte es un proceso aparte, y un guardián las vuelve a abrir:
+
+| Se cae | Qué pasa |
+|---|---|
+| El estudio (la ventana, el motor o el audio) | El stream sigue con «Ya volvemos» hasta 3 minutos; vuelve solo y retoma transmisión, grabación y repetición |
+| El delay y multistream | Vuelve en un segundo y reconecta las plataformas, con el delay que había. Las plataformas ven un corte corto |
+| El panel web, el chat o el bot | Nada en el stream: vuelven solos |
+| El guardián | El estudio abre otro, sin cortar nada |
+| ffmpeg | La transmisión se reconecta y la grabación sigue en un archivo nuevo |
+| Un plugin VST o una página web | El resto sigue; esa parte se vuelve a abrir |
+| Se cuelga sin cerrarse | El video o el audio, a los 12 s; la ventana, a los 25 s: se reinicia el estudio |
+
+«Ya volvemos» y el multistream andan con Ajustes → Transmisión en Stream Kit; transmitiendo directo, el stream se corta y se reconecta solo.
+Si el estudio se cae varias veces seguidas, abre en modo seguro: sin plugins VST ni páginas web.
+
+## Lo que OBS tiene y esto no
+
+Cámara virtual, filtros de NVIDIA Broadcast, Speex, VST 3, captura de juegos por inyección (usa la captura de Windows), importar escenas de OBS,
+interactuar con una fuente de navegador y transiciones al mostrar u ocultar una fuente. El retardo de video llega a 500 ms y se transmite en H.264.
+
+## Cómo está hecho
+
+`engine.rs` compone en Direct3D 11 (`shaders.hlsl`, `filters.rs`), `audio.rs` mezcla con WASAPI (`dsp.rs`, `vst.rs`), `output.rs` manda a ffmpeg
+y `ui.rs`/`dialogs.rs` son la interfaz, con egui. `guardian.rs` levanta las partes y `kit/` es Stream Kit:
+`core.rs` (delay y multistream), `panel.rs`, `bot.rs`. `stream-kit/` trae las páginas del panel (React) y las pantallas.
+Pruebas: `cargo test`.
+
+El diseño se inspira en [Midulive](https://github.com/midudev/midulive), sin usar su código. Stream Kit es MIT (`stream-kit/LICENSE`).
