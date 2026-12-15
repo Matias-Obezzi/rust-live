@@ -12,6 +12,7 @@ pub mod mcp;
 pub mod metrics;
 pub mod net;
 pub mod outputs;
+pub mod panel;
 pub mod priority;
 pub mod scenes;
 pub mod screens;

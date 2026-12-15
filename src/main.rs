@@ -159,6 +159,7 @@ fn main() {
     match role {
         "--nucleo" => kit::core::main(has("--recuperado")),
         "--vst" => vst::main(args.get(1).map_or("", String::as_str)),
+        "--panel" => kit::panel::main(),
         "--bot" => kit::bot::main(),
         "--estudio" => studio(),
         _ => log(&format!("Opción desconocida: {role}")),
