@@ -1,1 +1,143 @@
-fn main() {}
+//! Rust OBS: estudio de streaming para Windows.
+#![windows_subsystem = "windows"]
+
+mod audio;
+mod dsp;
+mod model;
+mod output;
+mod safe;
+mod vst;
+mod vst2;
+mod win;
+
+use model::{Action, Id, Project};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use parking_lot::{Mutex, RwLock};
+use std::sync::Arc;
+
+/// Pedidos a la interfaz, que es la única que cambia el proyecto.
+pub enum Cmd {
+    Do(Action),
+    Preview(Id),
+    Volume(Id, f32),
+    VstState { source: Id, filter: Id, state: String },
+    Error(String),
+    Info(String),
+    /// Avisa cuando todo lo mandado antes ya está aplicado.
+    Done(std::sync::mpsc::SyncSender<()>),
+}
+
+#[derive(Clone, Default)]
+pub struct Stats {
+    pub fps: f32,
+    pub render_ms: f32,
+    /// Cuadros que el motor no llegó a dibujar a tiempo.
+    pub lagged: u64,
+    pub cpu: f32,
+    pub memory: f32,
+}
+
+/// Lo que comparten los hilos.
+pub struct Shared {
+    project: RwLock<Arc<Project>>,
+    pub feeds: Mutex<HashMap<Id, Arc<audio::Feed>>>,
+    pub meters: Mutex<HashMap<Id, [f32; 2]>>,
+    pub sizes: Mutex<HashMap<Id, (f32, f32)>>,
+    pub outputs: Mutex<output::Outputs>,
+    /// Texturas del programa y de la vista previa, para abrir desde la interfaz.
+    pub views: Mutex<[isize; 2]>,
+    pub stats: Mutex<Stats>,
+    pub restart: Mutex<Vec<Id>>,
+    pub screenshot: Mutex<Option<PathBuf>>,
+    /// Fuente y filtro cuya ventana de VST hay que abrir.
+    pub open_vst: Mutex<Option<(Id, Id)>>,
+    /// El próximo cambio de escena va sin transición.
+    pub cut: AtomicBool,
+    pub quit: AtomicBool,
+    /// Se quiere estar transmitiendo, aunque justo se esté reconectando.
+    pub on_air: AtomicBool,
+    /// Vueltas del motor y del audio, y la ventana: con eso se ve si algo se colgó.
+    pub beats: [AtomicU64; 2],
+    pub window: AtomicIsize,
+    cmds: Sender<Cmd>,
+}
+
+impl Shared {
+    pub fn new(p: Project) -> (Arc<Shared>, Receiver<Cmd>) {
+        let (cmds, rx) = channel();
+        let sh = Shared {
+            project: RwLock::new(Arc::new(p)),
+            feeds: Mutex::default(),
+            meters: Mutex::default(),
+            sizes: Mutex::default(),
+            outputs: Mutex::default(),
+            views: Mutex::default(),
+            stats: Mutex::default(),
+            restart: Mutex::default(),
+            screenshot: Mutex::default(),
+            open_vst: Mutex::default(),
+            cut: AtomicBool::new(false),
+            quit: AtomicBool::new(false),
+            on_air: AtomicBool::new(false),
+            beats: Default::default(),
+            window: AtomicIsize::new(0),
+            cmds,
+        };
+        (Arc::new(sh), rx)
+    }
+    pub fn project(&self) -> Arc<Project> {
+        self.project.read().clone()
+    }
+    pub fn publish(&self, p: Arc<Project>) {
+        *self.project.write() = p;
+    }
+    pub fn send(&self, c: Cmd) {
+        let _ = self.cmds.send(c);
+    }
+}
+
+pub fn log(text: &str) {
+    use std::io::Write;
+    static FILE: Mutex<Option<std::fs::File>> = Mutex::new(None);
+    let mut f = FILE.lock();
+    if f.is_none() {
+        // uno por proceso: el del estudio es rust-obs.log, los demás llevan su nombre
+        let part = match std::env::args().nth(1).as_deref() {
+            Some("--estudio") => String::new(),
+            None | Some("--adoptar") => "-guardian".into(),
+            Some(p) => p.replacen("--", "-", 1),
+        };
+        let path = model::data_dir().join(format!("rust-obs{part}.log"));
+        let _ = std::fs::rename(&path, path.with_extension("anterior.log"));
+        *f = std::fs::File::create(path).ok();
+    }
+    let line = format!("{} {text}", output::stamp());
+    let _ = writeln!(std::io::stderr(), "{line}");
+    if let Some(f) = f.as_mut() {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+/// Para lo que se reintenta a cada rato: no repite el mismo mensaje.
+pub fn log_once(text: &str) {
+    static SEEN: Mutex<Vec<String>> = Mutex::new(vec![]);
+    let mut seen = SEEN.lock();
+    if !seen.iter().any(|s| s == text) {
+        seen.push(text.into());
+        log(text);
+    }
+}
+
+fn main() {
+    std::panic::set_hook(Box::new(|i| log(&format!("Error interno: {i}"))));
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let role = args.first().map_or("", String::as_str);
+    win::die_with_me();
+    match role {
+        "--vst" => vst::main(args.get(1).map_or("", String::as_str)),
+        _ => log(&format!("Opción desconocida: {role}")),
+    }
+}
