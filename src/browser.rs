@@ -296,7 +296,8 @@ impl Docks {
         if !self.asked {
             self.asked = true;
             let e = self.env.clone();
-            if let Err(e) = environment("webview-paneles", "", move |v| *e.borrow_mut() = Some(v)) {
+            // las alertas del chat suenan sin tener que tocarlo antes
+            if let Err(e) = environment("webview-paneles", "--autoplay-policy=no-user-gesture-required", move |v| *e.borrow_mut() = Some(v)) {
                 crate::log(&format!("Paneles: {e}. ¿Está instalado WebView2?"));
             }
         }
