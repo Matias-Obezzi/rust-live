@@ -1,6 +1,6 @@
 //! Las ventanitas: propiedades, filtros, transformación, audio avanzado, transición y ajustes.
 use crate::model::*;
-use crate::ui::{ACCENT, App, Capture, Tab, DIM, RED, bold, icon_button};
+use crate::ui::{ACCENT, App, Capture, Tab, DIM, RED, bold, icon_button, reorder, shift};
 use crate::panes::Pane;
 use crate::{audio, kit, obsws, text, video, win};
 use egui::{Color32, DragValue, Grid, RichText, ScrollArea, Slider, Ui};
@@ -596,6 +596,18 @@ enum Picker {
     File(&'static str, &'static [&'static str]),
 }
 
+/// La fuente que corresponde a un archivo soltado en la ventana.
+pub fn kind_of(path: &std::path::Path) -> Option<Kind> {
+    let ext = path.extension()?.to_string_lossy().to_lowercase();
+    let is = |p: &Picker| matches!(p, Picker::File(_, all) if all.contains(&ext.as_str()));
+    let file = path.display().to_string();
+    let mut k = Kind::all().into_iter().find(|k| if is(&IMAGES) { matches!(k, Kind::Image { .. }) } else { is(&MEDIA) && matches!(k, Kind::Media { .. }) })?;
+    if let Kind::Image { path } | Kind::Media { path, .. } = &mut k {
+        *path = file;
+    }
+    Some(k)
+}
+
 const IMAGES: Picker = Picker::File("Imágenes", &["png", "jpg", "jpeg", "bmp", "webp", "gif"]);
 const MEDIA: Picker =
     Picker::File("Video y audio", &["mp4", "mkv", "mov", "webm", "avi", "flv", "ts", "m4v", "gif", "mp3", "wav", "ogg", "flac", "m4a", "aac", "opus"]);
@@ -710,15 +722,17 @@ fn kind_form(ui: &mut Ui, k: &mut Kind, l: &Lists, shared: &Arc<Mutex<Lists>>) {
         Kind::Slideshow { paths, seconds, random } => {
             ui.label("Imágenes");
             ui.vertical(|ui| {
-                let mut remove = None;
+                let (mut remove, mut moved) = (None, None);
                 for (i, p) in paths.iter().enumerate() {
-                    ui.horizontal(|ui| {
+                    let r = ui.horizontal(|ui| {
                         if icon_button(ui, '\u{E74D}', "Quitar").clicked() {
                             remove = Some(i);
                         }
                         ui.add(egui::Label::new(p.rsplit(['\\', '/']).next().unwrap_or(p)).truncate());
                     });
+                    reorder(ui, &r.response.interact(egui::Sense::drag()), "imagenes", i, &mut moved);
                 }
+                shift(paths, moved);
                 if let Some(i) = remove {
                     paths.remove(i);
                 }
@@ -862,7 +876,7 @@ fn transition_form(ui: &mut Ui, t: &mut Transition) {
 
 #[allow(clippy::too_many_arguments)]
 fn filter_list<T: Clone>(
-    ui: &mut Ui, title: &str, list: &mut Vec<Filter<T>>, all: Vec<T>, label: fn(&T) -> &'static str, next_id: &mut Id, sel: &mut Id,
+    ui: &mut Ui, title: &'static str, list: &mut Vec<Filter<T>>, all: Vec<T>, label: fn(&T) -> &'static str, next_id: &mut Id, sel: &mut Id,
     params: impl FnOnce(&mut Ui, &mut Filter<T>),
 ) {
     ui.horizontal(|ui| {
@@ -880,10 +894,10 @@ fn filter_list<T: Clone>(
     if list.is_empty() {
         ui.colored_label(DIM, "Sin filtros.");
     }
-    let (mut remove, mut swap) = (None, None);
+    let (mut remove, mut swap, mut moved) = (None, None, None);
     let n = list.len();
     for (i, f) in list.iter_mut().enumerate() {
-        ui.horizontal(|ui| {
+        let r = ui.horizontal(|ui| {
             ui.checkbox(&mut f.enabled, "").on_hover_text("Prender o apagar");
             if ui.selectable_label(f.id == *sel, &f.name).clicked() {
                 *sel = f.id;
@@ -900,7 +914,9 @@ fn filter_list<T: Clone>(
                 }
             });
         });
+        reorder(ui, &r.response.interact(egui::Sense::drag()), title, i, &mut moved);
     }
+    shift(list, moved);
     if let Some((a, b)) = swap {
         list.swap(a, b);
     }
@@ -1086,4 +1102,17 @@ fn audio_fx(ui: &mut Ui, fx: &mut AudioFx, others: &[(Id, String)]) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropped_files_become_sources() {
+        let kind = |p: &str| kind_of(std::path::Path::new(p));
+        assert!(matches!(kind("C:\\a\\Logo.PNG"), Some(Kind::Image { path }) if path == "C:\\a\\Logo.PNG"));
+        assert!(matches!(kind("intro.webm"), Some(Kind::Media { path, .. }) if path == "intro.webm"));
+        assert!(kind("notas.txt").is_none() && kind("carpeta").is_none());
+    }
 }

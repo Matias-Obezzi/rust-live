@@ -989,6 +989,7 @@ impl App {
             self.screens_at = Some(r);
             r
         } else {
+            self.dropped_files(ui);
             self.studio(ui)
         };
         self.dialogs(ui.ctx());
@@ -1464,6 +1465,35 @@ impl App {
         placed.center
     }
 
+    /// Imágenes y videos soltados desde el Explorador: cada uno, una fuente en la escena.
+    fn dropped_files(&mut self, ui: &Ui) {
+        for path in ui.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect::<Vec<_>>()) {
+            let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let Some(kind) = crate::dialogs::kind_of(&path) else {
+                self.toast(format!("«{file}» no es una imagen, un video ni un audio."), true);
+                continue;
+            };
+            let (id, name) = (self.p.new_id(), self.p.free_name(&file));
+            self.p.sources.push(Source::new(id, &name, kind));
+            self.add_item(id);
+        }
+    }
+
+    /// Suma a otra escena una fuente de la que se está editando, igual de ubicada.
+    fn copy_item(&mut self, at: usize, to: Id) {
+        let from = self.p.editing();
+        let Some(it) = self.p.scene(from).and_then(|s| s.items.get(at)).cloned() else { return };
+        let inner = self.p.source(it.source).and_then(|s| if let Kind::Scene { scene } = s.kind { Some(scene) } else { None });
+        if to == from || inner.is_some_and(|s| self.p.would_loop(to, s)) {
+            return;
+        }
+        let id = self.p.new_id();
+        let Some(s) = self.p.scene_mut(to) else { return };
+        s.items.insert(0, Item { id, ..it.clone() });
+        let text = format!("«{}» se sumó a la escena {}.", self.p.source(it.source).map_or("", |s| &s.name), self.p.scene(to).map_or("", |s| &s.name));
+        self.toast(text, false);
+    }
+
     fn scenes(&mut self, ui: &mut Ui) {
         head(ui, Pane::Scenes, |ui| {
             if icon_button(ui, '\u{E710}', "Agregar una escena").clicked() {
@@ -1475,6 +1505,7 @@ impl App {
         });
         let editing = self.p.editing();
         let (mut open, mut remove, mut swap, mut copy) = (None, None, None, None);
+        let (mut moved, mut brought) = (None, None);
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             for i in 0..self.p.scenes.len() {
                 let (id, name) = (self.p.scenes[i].id, self.p.scenes[i].name.clone());
@@ -1489,6 +1520,16 @@ impl App {
                 }
                 if r.double_clicked() && self.p.studio {
                     self.act(Action::Transition);
+                }
+                reorder(ui, &r, SCENES, i, &mut moved);
+                if let Some(at) = dragging(ui, SOURCES)
+                    && under(ui, &r)
+                    && id != editing
+                {
+                    ui.painter().rect_stroke(r.rect, 6, Stroke::new(1.5, ACCENT), egui::StrokeKind::Inside);
+                    if ui.input(|i| i.pointer.any_released()) {
+                        brought = Some((at, id));
+                    }
                 }
                 r.context_menu(|ui| {
                     if ui.button("Renombrar").clicked() {
@@ -1515,6 +1556,9 @@ impl App {
                 });
             }
         });
+        if let Some((at, to)) = brought {
+            self.copy_item(at, to);
+        }
         if let Some((a, b)) = swap {
             self.p.scenes.swap(a, b);
         }
@@ -1524,6 +1568,7 @@ impl App {
             s.items.iter_mut().for_each(|it| it.id = self.p.new_id());
             self.p.scenes.insert(i + 1, s);
         }
+        shift(&mut self.p.scenes, moved);
         if let Some(id) = remove {
             self.p.remove_scene(id);
         }
@@ -1621,7 +1666,8 @@ impl App {
             }
         }
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            for (id, source, visible, locked) in items {
+            let mut moved = None;
+            for (at, (id, source, visible, locked)) in items.into_iter().enumerate() {
                 let name = self.p.source(source).map_or(String::new(), |s| s.name.clone());
                 let (mut eye, mut lock) = (false, false);
                 let r = row(ui, id == self.selected, |ui| {
@@ -1643,7 +1689,11 @@ impl App {
                     it.visible ^= eye;
                     it.locked ^= lock;
                 }
+                reorder(ui, &r, SOURCES, at, &mut moved);
                 r.context_menu(|ui| self.item_menu(ui));
+            }
+            if let Some(s) = self.p.scene_mut(scene) {
+                shift(&mut s.items, moved);
             }
         });
     }
@@ -1845,6 +1895,45 @@ fn clock(d: Duration) -> String {
     format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
 }
 
+const SCENES: &str = "escenas";
+const SOURCES: &str = "fuentes";
+
+/// Un renglón que se está arrastrando: de qué lista y cuál.
+struct Row(&'static str, usize);
+
+fn dragging(ui: &Ui, list: &str) -> Option<usize> {
+    DragAndDrop::payload::<Row>(ui.ctx()).filter(|r| r.0 == list).map(|r| r.1)
+}
+
+/// El puntero está en ese renglón, contando la mitad del espacio hasta los vecinos.
+fn under(ui: &Ui, r: &egui::Response) -> bool {
+    let room = r.rect.expand2(vec2(0., ui.spacing().item_spacing.y / 2. + 0.5)).intersect(ui.clip_rect());
+    ui.input(|i| i.pointer.latest_pos()).is_some_and(|p| room.contains(p))
+}
+
+/// Deja arrastrar un renglón a otro lugar de su lista. En `moved` queda de dónde a dónde, para `shift`.
+pub fn reorder(ui: &Ui, r: &egui::Response, list: &'static str, i: usize, moved: &mut Option<(usize, usize)>) {
+    r.dnd_set_drag_payload(Row(list, i));
+    if dragging(ui, list) == Some(i) {
+        ui.painter().rect_stroke(r.rect, 6, Stroke::new(1., DIM), egui::StrokeKind::Inside);
+    }
+    let (Some(from), true) = (dragging(ui, list), under(ui, r)) else { return };
+    let after = ui.input(|i| i.pointer.latest_pos()).is_some_and(|p| p.y > r.rect.center().y);
+    let gap = ui.spacing().item_spacing.y / 2.;
+    let y = if after { r.rect.bottom() + gap } else { r.rect.top() - gap };
+    ui.painter().hline(r.rect.x_range(), y, Stroke::new(2., ACCENT));
+    if ui.input(|i| i.pointer.any_released()) {
+        *moved = Some((from, i + after as usize));
+    }
+}
+
+/// Lleva el elemento `from` adelante del que estaba en `to`.
+pub fn shift<T>(list: &mut Vec<T>, moved: Option<(usize, usize)>) {
+    let Some((from, to)) = moved.filter(|m| m.0 < list.len() && m.1 <= list.len()) else { return };
+    let x = list.remove(from);
+    list.insert(to - (from < to) as usize, x);
+}
+
 /// El título o la tirita de donde se agarra un panel.
 fn grab(r: egui::Response, pane: Pane) -> egui::Response {
     r.dnd_set_drag_payload(pane);
@@ -1863,7 +1952,7 @@ fn head(ui: &mut Ui, pane: Pane, buttons: impl FnOnce(&mut Ui)) {
 
 /// Un renglón de lista que se puede elegir.
 fn row(ui: &mut Ui, selected: bool, add: impl FnOnce(&mut Ui)) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.), Sense::click_and_drag());
     let fill = if selected { ACCENT.gamma_multiply(0.45) } else if resp.hovered() { FIELD } else { Color32::TRANSPARENT };
     ui.painter().rect_filled(r, 6, fill);
     ui.scope_builder(UiBuilder::new().max_rect(r.shrink2(vec2(8., 0.))).layout(egui::Layout::left_to_right(egui::Align::Center)), add);
@@ -1884,6 +1973,16 @@ fn meter(ui: &Ui, r: Rect, db: f32, muted: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rows_land_where_the_line_shows() {
+        let after = |from, to| {
+            let mut v = vec!['a', 'b', 'c', 'd'];
+            shift(&mut v, Some((from, to)));
+            v.into_iter().collect::<String>()
+        };
+        assert_eq!([after(0, 2), after(3, 0), after(1, 4), after(1, 1), after(1, 2), after(9, 0)], ["bacd", "dabc", "acdb", "abcd", "abcd", "abcd"]);
+    }
 
     #[test]
     fn hotkeys_mind_the_modifiers() {
