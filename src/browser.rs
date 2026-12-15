@@ -326,7 +326,7 @@ impl Docks {
                     unsafe {
                         web.add_WebMessageReceived(&heard, &mut 0)?;
                         // sin esto, cada página parpadea en blanco al abrir
-                        c.cast::<ICoreWebView2Controller2>()?.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 255, R: 0x18, G: 0x18, B: 0x20 })?;
+                        c.cast::<ICoreWebView2Controller2>()?.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 255, R: 0x10, G: 0x10, B: 0x15 })?;
                     }
                 }
                 *slot.borrow_mut() = c;

@@ -538,9 +538,9 @@ impl App {
 
 // -------------------------------------------------------------------- ajustes: las mismas tarjetas y campos que las páginas del panel
 
-const CARD: Color32 = Color32::from_rgb(0x20, 0x20, 0x2a);
-const BACK: Color32 = Color32::from_rgb(0x18, 0x18, 0x20);
-const EDGE: Color32 = Color32::from_rgb(0x2b, 0x2e, 0x38);
+const CARD: Color32 = Color32::from_rgb(0x17, 0x17, 0x1e);
+const BACK: Color32 = crate::ui::CARD;
+const EDGE: Color32 = Color32::from_rgb(0x25, 0x26, 0x30);
 
 fn page_style(ui: &mut Ui) {
     let s = ui.style_mut();
@@ -551,11 +551,11 @@ fn page_style(ui: &mut Ui) {
     for t in [egui::TextStyle::Body, egui::TextStyle::Button] {
         s.text_styles.insert(t, egui::FontId::proportional(14.));
     }
-    let field = Color32::from_rgb(0x25, 0x29, 0x33);
+    let field = Color32::from_rgb(0x1e, 0x1f, 0x28);
     s.visuals.extreme_bg_color = field;
     s.visuals.widgets.noninteractive.bg_stroke.color = EDGE;
     let w = &mut s.visuals.widgets;
-    for (w, edge) in [(&mut w.inactive, Color32::from_rgb(0x38, 0x3c, 0x49)), (&mut w.open, ACCENT), (&mut w.hovered, Color32::from_rgb(0x4a, 0x4e, 0x5c))] {
+    for (w, edge) in [(&mut w.inactive, Color32::from_rgb(0x31, 0x33, 0x3f)), (&mut w.open, ACCENT), (&mut w.hovered, Color32::from_rgb(0x4a, 0x4e, 0x5c))] {
         (w.bg_fill, w.weak_bg_fill, w.bg_stroke) = (field, field, egui::Stroke::new(1., edge));
         w.corner_radius = 10.into();
     }

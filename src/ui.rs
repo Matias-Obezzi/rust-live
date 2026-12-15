@@ -29,9 +29,10 @@ use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Fullscreen, Window, WindowId};
 
 pub const ACCENT: Color32 = Color32::from_rgb(0x8b, 0x5c, 0xf6);
-const BACK: Color32 = Color32::from_rgb(0x0e, 0x0e, 0x13);
-const CARD: Color32 = Color32::from_rgb(0x18, 0x18, 0x20);
-const FIELD: Color32 = Color32::from_rgb(0x24, 0x24, 0x2f);
+const BACK: Color32 = Color32::from_rgb(0x08, 0x08, 0x0b);
+/// También en browser.rs y en el index.css del panel (.ventanita).
+pub const CARD: Color32 = Color32::from_rgb(0x10, 0x10, 0x15);
+const FIELD: Color32 = Color32::from_rgb(0x1c, 0x1c, 0x24);
 pub const DIM: Color32 = Color32::from_rgb(0x9a, 0x9a, 0xab);
 pub const RED: Color32 = Color32::from_rgb(0xf0, 0x52, 0x52);
 const GREEN: Color32 = Color32::from_rgb(0x34, 0xd3, 0x99);
@@ -302,16 +303,16 @@ fn style(ctx: &egui::Context) {
         let v = &mut s.visuals;
         v.panel_fill = BACK;
         v.window_fill = CARD;
-        v.window_stroke = Stroke::new(1., Color32::from_gray(50));
+        v.window_stroke = Stroke::new(1., Color32::from_gray(42));
         v.extreme_bg_color = FIELD;
-        v.faint_bg_color = Color32::from_rgb(0x1f, 0x1f, 0x29);
+        v.faint_bg_color = Color32::from_rgb(0x16, 0x16, 0x1d);
         v.hyperlink_color = ACCENT;
         v.selection.bg_fill = ACCENT.gamma_multiply(0.45);
         v.selection.stroke = Stroke::new(1., Color32::WHITE);
         v.slider_trailing_fill = true;
         let w = &mut v.widgets;
         w.noninteractive.fg_stroke.color = Color32::from_gray(225);
-        for (w, fill) in [(&mut w.inactive, FIELD), (&mut w.hovered, Color32::from_rgb(0x32, 0x32, 0x40)), (&mut w.active, ACCENT), (&mut w.open, FIELD)] {
+        for (w, fill) in [(&mut w.inactive, FIELD), (&mut w.hovered, Color32::from_rgb(0x29, 0x29, 0x35)), (&mut w.active, ACCENT), (&mut w.open, FIELD)] {
             (w.bg_fill, w.weak_bg_fill) = (fill, fill);
             w.corner_radius = 6.into();
             w.fg_stroke.color = Color32::from_gray(235);
