@@ -17,4 +17,5 @@ New-Item $out -ItemType Directory -Force | Out-Null
 Copy-Item target\release\rust-obs.exe $out
 Copy-Item stream-kit\LICENSE "$out\LICENCIA-STREAM-KIT.txt"
 Copy-Item README.md "$out\LEEME.md"
+Copy-Item llms.txt $out
 Write-Host "Listo: $PSScriptRoot\$out"

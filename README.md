@@ -45,6 +45,18 @@ Cada parte es un proceso aparte, y un guardián las vuelve a abrir:
 «Ya volvemos» y el multistream andan con Ajustes → Transmisión en Stream Kit; transmitiendo directo, el stream se corta y se reconecta solo.
 Si el estudio se cae varias veces seguidas, abre en modo seguro: sin plugins VST ni páginas web.
 
+## Manejarlo con una IA
+
+Con la app abierta, un agente puede ver y cambiar las escenas, las fuentes, los filtros, los ajustes, Stream Kit y las pantallas:
+
+```powershell
+claude mcp add --transport http rust-obs http://127.0.0.1:8080/mcp
+```
+
+La guía para el agente está en [llms.txt](llms.txt), y con la app abierta en `http://127.0.0.1:8080/llms.txt`. Lo que cambia se deshace
+con Ctrl+Z. No ve tus claves ni puede conectar cuentas, moderar el chat o agregar plugins VST. Solo contesta a esta PC, sin pedir clave:
+cualquier programa que corras acá puede usarlo.
+
 ## Lo que OBS tiene y esto no
 
 Cámara virtual, filtros de NVIDIA Broadcast, Speex, VST 3, captura de juegos por inyección (usa la captura de Windows), importar escenas de OBS,

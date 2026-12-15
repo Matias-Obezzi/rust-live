@@ -499,7 +499,7 @@ export default function Pagina() {
             </p>
             <ul className="list-disc space-y-1 pl-5">
               <li>
-                <b>Claude Code</b>: <code className="break-all">claude mcp add --transport http stream-kit http://127.0.0.1:8080/mcp</code>
+                <b>Claude Code</b>: <code className="break-all">claude mcp add --transport http rust-obs http://127.0.0.1:8080/mcp</code>
               </li>
               <li>
                 <b>Otros</b> (Claude Desktop, Cursor, VS Code…): agregá un servidor MCP de tipo HTTP con esa dirección.

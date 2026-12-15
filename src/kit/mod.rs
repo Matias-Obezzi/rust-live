@@ -31,7 +31,7 @@ use std::time::{Duration, SystemTime};
 /// Las páginas: el panel armado (`npm run build` en stream-kit/ui) y las pantallas para la fuente de navegador.
 pub static WEB: Dir = include_dir!("$CARGO_MANIFEST_DIR/stream-kit/web");
 pub static DECK: Dir = include_dir!("$CARGO_MANIFEST_DIR/stream-kit/recursos/streamdock");
-pub const GUIDE: &str = include_str!("../../stream-kit/llms.txt");
+pub const GUIDE: &str = include_str!("../../llms.txt");
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub type Res<T> = Result<T, String>;
