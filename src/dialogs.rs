@@ -684,7 +684,7 @@ fn kind_form(ui: &mut Ui, k: &mut Kind, l: &Lists, shared: &Arc<Mutex<Lists>>) {
                 });
             }
             ui.label("Resolución");
-            let text = |w, h, f| if w == 0 { "La de la cámara".to_string() } else { format!("{w} × {h} a {f} fps") };
+            let text = |w, h, f| if w == 0 { "Automática (hasta 1080p)".to_string() } else { format!("{w} × {h} a {f} fps") };
             egui::ComboBox::from_id_salt("modo").selected_text(text(*width, *height, *fps)).show_ui(ui, |ui| {
                 for (w, h, f) in [(0, 0, 0)].iter().chain(&l.modes.1).copied() {
                     if ui.selectable_label((*width, *height, *fps) == (w, h, f), text(w, h, f)).clicked() {

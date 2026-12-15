@@ -85,7 +85,9 @@ fn probe(path: &str) -> Info {
 }
 
 impl Video {
-    pub fn camera(device: &str, (w, h, fps): (u32, u32, u32), deinterlace: bool) -> Result<Video, String> {
+    /// Sin resolución elegida pregunta cuáles hay, y eso tarda: se llama desde un hilo aparte.
+    pub fn camera(device: &str, mode: (u32, u32, u32), deinterlace: bool) -> Result<Video, String> {
+        let (w, h, fps) = if mode.0 > 0 { mode } else { best_mode(&camera_modes(device)) };
         let mut input: Vec<String> = ["-f", "dshow", "-rtbufsize", "256M", "-fflags", "nobuffer"].map(String::from).into();
         if w > 0 && h > 0 {
             input.extend(["-video_size".into(), format!("{w}x{h}")]);
@@ -126,6 +128,8 @@ impl Video {
     fn start(input: Vec<String>, info: Info, deinterlace: bool, speed: f32, paced: bool) -> Result<Video, String> {
         let mut c = tool("ffmpeg");
         c.args(["-hide_banner", "-nostats", "-loglevel", "info"]).args(&input);
+        // el driver de algunas cámaras (Insta360) escribe su registro en la salida de ffmpeg, y ahí corría la imagen: van por otro lado
+        let own = if paced { None } else { Some(TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?) };
         if info.video {
             let mut vf = if deinterlace { "bwdif,".to_string() } else { String::new() };
             if speed != 1. {
@@ -136,7 +140,11 @@ impl Video {
             c.args(["-map", "0:v:0", "-vf", &vf]);
             // con cuadros parejos, el número de cada uno dice su instante
             c.args(if paced { &["-fps_mode", "cfr", "-fpsmax", "120"][..] } else { &["-fps_mode", "passthrough"] });
-            c.args(["-f", "rawvideo", "pipe:1"]);
+            let to = match &own {
+                Some(l) => format!("tcp://{}", l.local_addr().map_err(|e| e.to_string())?),
+                None => "pipe:1".into(),
+            };
+            c.args(["-f", "rawvideo", &to]);
         }
         let feed = Arc::new(Feed::default());
         let done = Arc::new(AtomicBool::new(false));
@@ -172,8 +180,8 @@ impl Video {
                 }
             });
         }
-        let mut child = c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("No se pudo abrir ffmpeg: {e}"))?;
-        let (mut out, err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+        let mut child = c.stdout(if paced { Stdio::piped() } else { Stdio::null() }).stderr(Stdio::piped()).spawn().map_err(|e| format!("No se pudo abrir ffmpeg: {e}"))?;
+        let (out, err) = (child.stdout.take(), child.stderr.take().unwrap());
         let inbox = Arc::new(Mutex::new(Inbox::default()));
         let (known, size) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -193,6 +201,12 @@ impl Video {
         std::thread::spawn(move || {
             if let Ok(Some(((w, h), fps))) = size.recv() {
                 (box_.lock().size, box_.lock().fps) = (Some((w, h)), fps);
+                // ffmpeg se conecta antes de decir el tamaño
+                let mut out: Box<dyn Read> = match (own.map(|l| l.accept()), out) {
+                    (Some(Ok((s, _))), _) => Box::new(s),
+                    (_, Some(o)) => Box::new(o),
+                    _ => return d.store(true, Relaxed),
+                };
                 let bytes = (w * h) as usize * if alpha { 8 } else { 3 } / 2;
                 let room = if paced { (200_000_000 / bytes).clamp(4, 30) } else { 3 };
                 for n in 0.. {
@@ -210,7 +224,7 @@ impl Video {
                         b.frames.pop_front();
                     }
                 }
-            } else {
+            } else if let Some(mut out) = out {
                 let _ = std::io::copy(&mut out, &mut std::io::sink()); // solo audio: termina cuando cierra ffmpeg
             }
             d.store(true, Relaxed);
@@ -248,7 +262,7 @@ impl Video {
         let (frame, size) = {
             let inbox = self.inbox.clone();
             let mut b = inbox.lock();
-            (if self.paced { self.due(&mut b) } else { b.frames.pop_front().map(|f| f.1) }, b.size)
+            (if self.paced { self.due(&mut b) } else { b.frames.drain(..).last().map(|f| f.1) }, b.size)
         };
         let (Some(f), Some((w, h))) = (frame, size) else { return Ok(false) };
         if self.tex.is_none() {
@@ -317,6 +331,11 @@ pub fn camera_modes(device: &str) -> Vec<(u32, u32, u32)> {
     modes
 }
 
+/// La mejor hasta 1080p: en 4K muchas cámaras no llegan a sus cuadros por segundo. Ceros: que decida la cámara.
+fn best_mode(modes: &[(u32, u32, u32)]) -> (u32, u32, u32) {
+    modes.iter().copied().filter(|&(w, h, fps)| w >= h && h <= 1080 && fps >= 24).max_by_key(|&(w, h, fps)| (w * h, fps)).unwrap_or_default()
+}
+
 fn mode_in(line: &str) -> Option<(u32, u32, u32)> {
     let max = line.split("max s=").nth(1)?;
     let (size, fps) = max.split_once(" fps=")?;
@@ -328,6 +347,13 @@ fn mode_in(line: &str) -> Option<(u32, u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_camera_mode_stays_smooth() {
+        assert_eq!(best_mode(&[(3840, 2160, 30), (1920, 1440, 30), (1920, 1080, 30), (1280, 720, 60), (1080, 1920, 30)]), (1920, 1080, 30));
+        assert_eq!(best_mode(&[(1920, 1080, 5), (1280, 720, 30)]), (1280, 720, 30));
+        assert_eq!(best_mode(&[]), (0, 0, 0));
+    }
 
     #[test]
     fn audio_waits_for_its_frame() {
