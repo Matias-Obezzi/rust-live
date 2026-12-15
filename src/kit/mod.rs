@@ -7,6 +7,7 @@ pub mod channel;
 pub mod core;
 pub mod flv;
 pub mod http;
+pub mod metrics;
 pub mod net;
 pub mod outputs;
 pub mod priority;
