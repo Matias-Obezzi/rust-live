@@ -1,8 +1,10 @@
 //! Stream Kit: delay, multistream, bot, chat, pantallas y título. Cada parte corre en su proceso (el mismo .exe con otra
 //! opción, ver guardian.rs) y se hablan por HTTP local: cada una publica su puerto y una clave en su archivo `<parte>.json`.
+pub mod channel;
 pub mod core;
 pub mod flv;
 pub mod http;
+pub mod net;
 pub mod outputs;
 pub mod priority;
 
