@@ -2,10 +2,17 @@
 #![windows_subsystem = "windows"]
 
 mod audio;
+mod browser;
+mod capture;
 mod dsp;
+mod engine;
+mod filters;
+mod gpu;
 mod model;
 mod output;
 mod safe;
+mod text;
+mod video;
 mod vst;
 mod vst2;
 mod win;
