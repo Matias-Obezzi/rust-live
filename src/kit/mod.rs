@@ -219,6 +219,12 @@ pub fn import(from: &Path) -> Res<()> {
     for f in ["config.json", "token.json", "token-kick.json", "token-canal.json", "token-canal-kick.json", "apoyos.json", "eventos.json"] {
         copy(&format!("bot/{f}"))?;
     }
+    // el video de espera ya se copió: que no siga dependiendo de la otra carpeta
+    let mut c = config("config.json")?;
+    if let Ok(rest) = Path::new(str_of(&c, "filler_file")).strip_prefix(from) {
+        c["filler_file"] = dir().join(rest).to_string_lossy().into();
+        write_json(&dir().join("config.json"), &c).map_err(|e| format!("No se pudo copiar: {e}"))?;
+    }
     Ok(())
 }
 
