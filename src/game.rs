@@ -117,6 +117,14 @@ fn offsets(text: &str) -> [u32; 19] {
     out
 }
 
+/// Si otra captura (la de OBS, la de Valoranchi, otra fuente) ya tiene el juego de esa ventana: entra una sola por vez.
+pub fn taken(window: isize) -> bool {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(HWND(window as _), Some(&mut pid)) };
+    let name = wide(&format!("CaptureHook_KeepAlive{pid}"));
+    owned(unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(name.as_ptr())) }).is_some()
+}
+
 /// El gancho ya adentro del juego.
 pub struct Hook {
     pid: u32,
@@ -150,7 +158,7 @@ impl Hook {
             let taken = GetLastError() == ERROR_ALREADY_EXISTS;
             (owned(m), taken)
         };
-        let alive = alive.filter(|_| !taken).ok_or_else(|| format!("Otra captura de juego ya está usando {exe}: la de OBS o la de otra fuente. Dejá una sola."))?;
+        let alive = alive.filter(|_| !taken).ok_or_else(|| format!("Otra captura de juego ya está usando {exe}: la de OBS, la de otro programa o la de otra fuente. Cuando la suelte, se engancha sola."))?;
 
         let run = |tool: &str| {
             let mut c = Command::new(dir.join(format!("{tool}{bits}.exe")));
@@ -311,7 +319,7 @@ mod tests {
                 // la segunda vez el gancho ya está adentro
                 [1, 2].map(|_| {
                     let mut g = Game::new(Hook::attach(window).unwrap(), window);
-                    assert!(Hook::attach(window).is_err(), "dos capturas del mismo juego");
+                    assert!(taken(window) && Hook::attach(window).is_err(), "dos capturas del mismo juego");
                     let limit = Instant::now() + Duration::from_secs(8);
                     let mut seen = None;
                     while Instant::now() < limit {

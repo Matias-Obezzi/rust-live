@@ -45,17 +45,19 @@ struct Live {
     /// Se la ve al aire o en la vista previa.
     used: bool,
     retry: Instant,
+    /// El juego lo tiene otra captura: se entra cuando lo suelte.
+    waiting: bool,
     /// Veces seguidas que se cayó.
     falls: u32,
 }
 
 impl Live {
     fn new(kind: Kind) -> Live {
-        Live { kind, imp: Imp::None, raw: None, out: None, fx: HashMap::new(), tone: None, visible: false, used: false, retry: Instant::now(), falls: 0 }
+        Live { kind, imp: Imp::None, raw: None, out: None, fx: HashMap::new(), tone: None, visible: false, used: false, retry: Instant::now(), waiting: false, falls: 0 }
     }
 
     fn open(&mut self, gpu: &Gpu) {
-        self.retry = Instant::now() + Duration::from_secs(1);
+        (self.retry, self.waiting) = (Instant::now() + Duration::from_secs(1), false);
         let fail = |e: &dyn std::fmt::Display| crate::log_once(&e.to_string());
         match &self.kind {
             Kind::Display { monitor, cursor } => {
@@ -157,7 +159,18 @@ impl Live {
                     *opening = None;
                     match r {
                         Ok(h) => *game = Some(Game::new(h, *window)),
-                        Err(e) => error(e),
+                        Err(e) => {
+                            error(e);
+                            // otro error no se arregla insistiendo, y con un anticheat es peor
+                            self.waiting = crate::game::taken(*window);
+                        }
+                    }
+                }
+                if self.waiting && Instant::now() >= self.retry {
+                    self.retry = Instant::now() + Duration::from_secs(2);
+                    if !crate::game::taken(*window) {
+                        let h = *window;
+                        (self.waiting, *opening) = (false, Some(spawn(move || Hook::attach(h))));
                     }
                 }
                 if let Some(g) = game {
