@@ -1,7 +1,7 @@
 {
   "Actions": [
     {
-      "UUID": "com.streamdelay.toggle.action",
+      "UUID": "com.rust-live.toggle.action",
       "Icon": "images/icon",
       "States": [
         {

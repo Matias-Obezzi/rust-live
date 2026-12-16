@@ -6,7 +6,9 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const PLUGIN: &str = "com.streamdelay.toggle.sdPlugin";
+const PLUGIN: &str = "com.rust-live.toggle.sdPlugin";
+/// Como se llamaba antes: igual que el de Stream Kit, y se pisaban.
+const OLD: &str = "com.streamdelay.toggle.sdPlugin";
 /// Nombre, carpeta de la app en %APPDATA%, subcarpeta de plugins y programa.
 const APPS: [(&str, &str, &str, &str); 2] =
     [("StreamDock", "HotSpot/StreamDock", "plugins", "StreamDock.exe"), ("Stream Deck", "Elgato/StreamDeck", "Plugins", "StreamDeck.exe")];
@@ -48,6 +50,11 @@ fn copy(plugins: &Path, elgato: bool, port: u16, token: &str) -> Res<()> {
         m["OS"] = json!([{ "Platform": "windows", "MinimumVersion": "10" }]);
         write_json(&p, &m)?;
     }
+    // solo si lo puso Rust Live: el de Stream Kit se queda
+    let old = plugins.join(OLD);
+    if super::read_json(&old.join("manifest.json")).is_some_and(|m| m["Author"] == "Rust Live") {
+        let _ = std::fs::remove_dir_all(old);
+    }
     Ok(())
 }
 
@@ -74,5 +81,16 @@ mod tests {
         let p = d.join(PLUGIN);
         assert_eq!(std::fs::read_to_string(p.join("config.js")).unwrap(), "const BRIDGE = 'http://127.0.0.1:8082', TOKEN = 'clave2';\n");
         assert!(p.join("index.html").exists() && super::super::read_json(&p.join("manifest.json")).unwrap()["SDKVersion"] == 2);
+    }
+
+    #[test]
+    fn only_our_old_plugin_goes_away() {
+        let d = super::super::dir().join("botonera-vieja");
+        for (author, stays) in [("Stream Kit", true), ("Rust Live", false)] {
+            std::fs::create_dir_all(d.join(OLD)).unwrap();
+            write_json(&d.join(OLD).join("manifest.json"), &json!({ "Author": author })).unwrap();
+            copy(&d, false, 8081, "clave").unwrap();
+            assert_eq!(d.join(OLD).exists(), stays, "{author}");
+        }
     }
 }
