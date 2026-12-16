@@ -103,7 +103,7 @@ fn options(list: &str) -> Res<Value> {
         }),
         "transiciones" => TransitionKind::all().iter().map(|t| json!({ "nombre": t.label(), "kind": plain(t) })).collect(),
         "valores" => json!({
-            "Blend": all(Blend::ALL, Blend::label), "Scaling": all(Scaling::ALL, Scaling::label), "Bounds": all(Bounds::ALL, Bounds::label),
+            "Blend": all(Blend::ALL, Blend::label), "BlurShape": all(BlurShape::ALL, BlurShape::label), "Scaling": all(Scaling::ALL, Scaling::label), "Bounds": all(Bounds::ALL, Bounds::label),
             "Monitor": all(Monitor::ALL, Monitor::label), "Align": all(Align::ALL, Align::label), "Direction": all(Direction::ALL, Direction::label),
             "Encoder": all(Encoder::ALL, Encoder::label), "Container": all(Container::ALL, Container::label), "MaskType": all(MaskType::ALL, MaskType::label),
             "KeyColor": all(KeyColor::ALL, KeyColor::label), "Detector": all(Detector::ALL, Detector::label), "Tonemap": all(Tonemap::ALL, Tonemap::label),

@@ -1265,7 +1265,21 @@ fn video_fx(ui: &mut Ui, fx: &mut VideoFx) {
             slider(ui, "Suavidad de la mínima", min_smooth, (0., 1.), "");
         }
         Sharpen { amount } => slider(ui, "Nitidez", amount, (0., 1.), ""),
-        Blur { radius } => slider(ui, "Intensidad", radius, (0., 100.), " px"),
+        Blur(b) => {
+            slider(ui, "Intensidad", &mut b.radius, (0., 100.), " px");
+            combo(ui, "Forma", &mut b.shape, BlurShape::ALL, BlurShape::label);
+            if b.shape != BlurShape::All {
+                check(ui, "Desenfocar adentro, para tapar algo", &mut b.invert);
+                slider(ui, "Tamaño", &mut b.size, (0., 150.), " %");
+                slider(ui, "Borde suave", &mut b.soft, (0., 100.), " %");
+                if b.shape != BlurShape::Rows {
+                    slider(ui, "Posición horizontal", &mut b.x, (0., 100.), " %");
+                }
+                if b.shape != BlurShape::Columns {
+                    slider(ui, "Posición vertical", &mut b.y, (0., 100.), " %");
+                }
+            }
+        }
         Scale { w, h, scaling, undistort } => {
             resolution(ui, "Resolución", w, h);
             combo(ui, "Filtro de escala", scaling, Scaling::ALL, Scaling::label);

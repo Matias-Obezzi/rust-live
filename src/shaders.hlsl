@@ -175,14 +175,22 @@ float4 ps_sharpen(V i) : SV_Target {
     return float4(clamp(c.rgb * (1 + 8 * p0.x) - around.rgb * p0.x, 0, c.a), c.a);
 }
 // gaussiano en una dirección: p0.xy el paso de un píxel, p0.z el radio. Cada muestra junta dos píxeles.
-float bell(float x) { float s = max(p0.z / 2, 0.01); return exp(-x * x / (2 * s * s)); }
+// p1: forma, tamaño, borde, al revés; p2.xy: centro. El radio cambia de a poco en el borde, así no se ve doble.
+float blur_at(float2 uv) {
+    if (p1.x < 0.5) return 1;
+    float2 size;
+    t0.GetDimensions(size.x, size.y);
+    float2 d = abs(uv - p2.xy) * 2;
+    float far = p1.x < 1.5 ? length(d * size / min(size.x, size.y)) : p1.x < 2.5 ? length(d) : p1.x < 3.5 ? max(d.x, d.y) : p1.x < 4.5 ? d.y : d.x;
+    float soft = max(p1.z, 0.002) / 2, m = smoothstep(p1.y - soft, p1.y + soft, far);
+    return p1.w > 0.5 ? 1 - m : m;
+}
 float4 ps_blur(V i) : SV_Target {
     float4 sum = t0.SampleLevel(lin, i.uv, 0);
-    float total = 1;
-    [loop] for (float x = 1; x <= p0.z; x += 2) {
-        float a = bell(x), b = bell(x + 1), w = a + b;
-        if (w < 0.00001) break;
-        float2 d = p0.xy * (x + b / w);
+    float total = 1, radius = p0.z * blur_at(i.uv), k = -2 / max(radius * radius, 0.0001);
+    [loop] for (float x = 1; x <= radius * 1.5; x += 2) {
+        float a = exp(k * x * x), b = exp(k * (x + 1) * (x + 1)), w = a + b;
+        float2 d = p0.xy * (x + b / max(w, 1e-9));
         sum += w * (t0.SampleLevel(lin, i.uv + d, 0) + t0.SampleLevel(lin, i.uv - d, 0));
         total += 2 * w;
     }

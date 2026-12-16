@@ -246,6 +246,7 @@ options!(Blend, Normal = "Normal", Additive = "Aditivo", Subtract = "Restar", Sc
 options!(Scaling, Bilinear = "Bilineal", Point = "Punto", Bicubic = "Bicúbico", Lanczos = "Lanczos", Area = "Área");
 options!(Bounds, None = "Sin límites", Inner = "Entrar en los límites", Outer = "Cubrir los límites", Stretch = "Estirar a los límites");
 options!(Monitor, Off = "Sin monitoreo", Only = "Solo monitoreo (no sale)", Both = "Monitoreo y salida");
+options!(BlurShape, All = "Toda la imagen", Circle = "Círculo", Oval = "Óvalo (viñeta)", Rect = "Rectángulo", Rows = "Franja horizontal", Columns = "Franja vertical");
 options!(Align, Left = "Izquierda", Center = "Centro", Right = "Derecha");
 options!(Direction, Left = "Izquierda", Right = "Derecha", Up = "Arriba", Down = "Abajo");
 options!(
@@ -433,11 +434,33 @@ pub enum VideoFx {
     ColorKey { key: KeyColor, color: [u8; 3], similarity: f32, smoothness: f32, opacity: f32, contrast: f32, brightness: f32, gamma: f32 },
     LumaKey { max: f32, max_smooth: f32, min: f32, min_smooth: f32 },
     Sharpen { amount: f32 },
-    Blur { radius: f32 },
+    Blur(Blur),
     Scale { w: u32, h: u32, scaling: Scaling, undistort: bool },
     RenderDelay { ms: u32 },
     VideoDelay { ms: u32 },
     HdrTonemap { kind: Tonemap, sdr_white: f32, hdr_max: f32 },
+}
+
+/// Con forma, lo de adentro queda nítido y lo de afuera se desenfoca (`invert`: al revés).
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct Blur {
+    pub radius: f32,
+    pub shape: BlurShape,
+    pub invert: bool,
+    /// En % de la imagen: con 100 toca los bordes.
+    pub size: f32,
+    /// Cuánto tarda en pasar de nítido a desenfocado, en %.
+    pub soft: f32,
+    /// El centro, en % de la imagen.
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Default for Blur {
+    fn default() -> Self {
+        Blur { radius: 12., shape: BlurShape::All, invert: false, size: 60., soft: 40., x: 50., y: 50. }
+    }
 }
 
 impl VideoFx {
@@ -453,7 +476,7 @@ impl VideoFx {
             ColorCorrection { gamma: 0., contrast: 0., brightness: 0., saturation: 0., hue: 0., opacity: 1., mul: [255; 3], add: [0; 3] },
             Scroll { x: 100., y: 0., looped: true, w: 0, h: 0 },
             Sharpen { amount: 0.08 },
-            Blur { radius: 12. },
+            Blur(self::Blur::default()),
             Scale { w: 1920, h: 1080, scaling: Scaling::Bicubic, undistort: false },
             Mask { kind: MaskType::AlphaColor, path: String::new(), color: [255; 3], opacity: 1., stretch: true },
             HdrTonemap { kind: Tonemap::Reinhard, sdr_white: 300., hdr_max: 4000. },
@@ -474,7 +497,7 @@ impl VideoFx {
             ColorKey { .. } => "Filtro de color",
             LumaKey { .. } => "Clave luma",
             Sharpen { .. } => "Filtro de enfoque",
-            Blur { .. } => "Desenfoque",
+            Blur(_) => "Desenfoque",
             Scale { .. } => "Escala/Relación de aspecto",
             RenderDelay { .. } => "Retardo de procesamiento",
             VideoDelay { .. } => "Retardo de video",

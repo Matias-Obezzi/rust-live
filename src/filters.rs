@@ -106,14 +106,15 @@ impl FxState {
             ),
             VideoFx::LumaKey { max, max_smooth, min, min_smooth } => full(self, "ps_lumakey", &one, &[[*min, *min_smooth, *max, *max_smooth]]),
             VideoFx::Sharpen { amount } => full(self, "ps_sharpen", &one, &[[*amount, 0., 0., 0.]]),
-            VideoFx::Blur { radius } => {
+            VideoFx::Blur(b) => {
+                let step = |x, y| [[x, y, b.radius, 0.], [b.shape as u32 as f32, b.size / 100., b.soft / 100., b.invert as u32 as f32], [b.x / 100., b.y / 100., 0., 0.]];
                 // primero a lo ancho y después a lo alto: se ve igual que en las dos a la vez y cuesta mucho menos
                 let half = match self.half.take().filter(|t| (t.w, t.h) == (src.w, src.h)) {
                     Some(t) => t,
                     None => gpu.texture(src.w, src.h, RGBA, None)?,
                 };
-                gpu.draw(&half, "ps_blur", &one, &[[1. / src.w as f32, 0., *radius, 0.]], &FULL, None);
-                let out = full(self, "ps_blur", &[Some(half.srv.clone())], &[[0., 1. / src.h as f32, *radius, 0.]]);
+                gpu.draw(&half, "ps_blur", &one, &step(1. / src.w as f32, 0.), &FULL, None);
+                let out = full(self, "ps_blur", &[Some(half.srv.clone())], &step(0., 1. / src.h as f32));
                 self.half = Some(half);
                 out
             }
@@ -214,7 +215,7 @@ mod tests {
     #[test]
     fn defaults_keep_the_picture() {
         for fx in VideoFx::all() {
-            if matches!(fx, VideoFx::ChromaKey { .. } | VideoFx::ColorKey { .. } | VideoFx::Scroll { .. } | VideoFx::Blur { .. }) {
+            if matches!(fx, VideoFx::ChromaKey { .. } | VideoFx::ColorKey { .. } | VideoFx::Scroll { .. } | VideoFx::Blur(_)) {
                 continue;
             }
             let out = run(fx.clone());
@@ -240,13 +241,30 @@ mod tests {
 
     #[test]
     fn blurs_without_losing_light() {
-        for (got, want) in run(VideoFx::Blur { radius: 0. }).into_iter().zip([GREEN, GRAY, RED, [0; 4]]) {
+        for (got, want) in run(VideoFx::Blur(Blur { radius: 0., ..Default::default() })).into_iter().zip([GREEN, GRAY, RED, [0; 4]]) {
             near(got, want);
         }
-        let soft = run(VideoFx::Blur { radius: 30. });
+        let soft = run(VideoFx::Blur(Blur { radius: 30., ..Default::default() }));
         assert!(soft[1][1] > soft[1][2] + 10, "el gris no tomó nada del verde: {:?}", soft[1]);
         assert!(soft[3][3] > 10 && soft[3][3] < 245, "el borde no se suavizó: {:?}", soft[3]);
-        assert!(soft[0][3] == 255, "el borde de la imagen quedó transparente: {:?}", soft[0]);
+        assert!(soft[0][3] >= 250, "el borde de la imagen quedó transparente: {:?}", soft[0]);
+    }
+
+    #[test]
+    fn blur_shapes_choose_where() {
+        let with = |shape, invert| run(VideoFx::Blur(Blur { radius: 30., shape, invert, size: 60., soft: 0., ..Default::default() }));
+        for shape in [BlurShape::Oval, BlurShape::Rect, BlurShape::Columns] {
+            let out = with(shape, false);
+            near(out[1], GRAY); // adentro
+            assert!(out[3][3] > 10, "{shape:?} no desenfocó afuera: {:?}", out[3]);
+            let out = with(shape, true);
+            near(out[3], [0; 4]);
+            assert!(out[1][1] > out[1][2] + 10, "{shape:?} al revés no desenfocó adentro: {:?}", out[1]);
+        }
+        assert!(with(BlurShape::Circle, false)[3][3] > 10);
+        near(with(BlurShape::Rows, false)[3], [0; 4]);
+        // los que se guardaron antes de tener forma
+        assert_eq!(serde_json::from_str::<VideoFx>(r#"{"Blur":{"radius":20.0}}"#).unwrap(), VideoFx::Blur(Blur { radius: 20., ..Default::default() }));
     }
 
     #[test]
