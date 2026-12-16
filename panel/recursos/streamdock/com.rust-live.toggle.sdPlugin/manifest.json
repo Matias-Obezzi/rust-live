@@ -2,10 +2,10 @@
   "Actions": [
     {
       "UUID": "com.rust-live.toggle.action",
-      "Icon": "images/icon",
+      "Icon": "images/action",
       "States": [
         {
-          "Image": "images/key",
+          "Image": "images/action-tecla",
           "TitleAlignment": "middle",
           "FontSize": "12"
         }
@@ -17,14 +17,363 @@
       "SupportedInMultiActions": false,
       "Name": "Delay on/off",
       "Tooltip": "Activa o saca el delay del stream"
+    },
+    {
+      "UUID": "com.rust-live.toggle.transmitir",
+      "Icon": "images/transmitir",
+      "States": [
+        {
+          "Image": "images/transmitir-tecla",
+          "TitleAlignment": "middle",
+          "FontSize": "12"
+        }
+      ],
+      "Controllers": [
+        "Keypad"
+      ],
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "Name": "Transmitir",
+      "Tooltip": "Sale al aire o corta la transmisión"
+    },
+    {
+      "UUID": "com.rust-live.toggle.grabar",
+      "Icon": "images/grabar",
+      "States": [
+        {
+          "Image": "images/grabar-tecla",
+          "TitleAlignment": "middle",
+          "FontSize": "12"
+        }
+      ],
+      "Controllers": [
+        "Keypad"
+      ],
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "Name": "Grabar",
+      "Tooltip": "Empieza o para la grabación"
+    },
+    {
+      "UUID": "com.rust-live.toggle.pausar",
+      "Icon": "images/pausar",
+      "States": [
+        {
+          "Image": "images/pausar-tecla",
+          "TitleAlignment": "middle",
+          "FontSize": "12"
+        }
+      ],
+      "Controllers": [
+        "Keypad"
+      ],
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "Name": "Pausar grabación",
+      "Tooltip": "Pausa la grabación o la sigue"
+    },
+    {
+      "UUID": "com.rust-live.toggle.recordar",
+      "Icon": "images/recordar",
+      "States": [
+        {
+          "Image": "images/recordar-tecla",
+          "TitleAlignment": "middle",
+          "FontSize": "12"
+        }
+      ],
+      "Controllers": [
+        "Keypad"
+      ],
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "Name": "Recordar los últimos segundos",
+      "Tooltip": "Prende o apaga la memoria de lo que acaba de pasar"
+    },
+    {
+      "UUID": "com.rust-live.toggle.guardar",
+      "Icon": "images/guardar",
+      "States": [
+        {
+          "Image": "images/guardar-tecla",
+          "TitleAlignment": "middle",
+          "FontSize": "12"
+        }
+      ],
+      "Controllers": [
+        "Keypad"
+      ],
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "Name": "Guardar los últimos segundos",
+      "Tooltip": "Guarda en un video lo que acaba de pasar"
+    },
+    {
+      "UUID": "com.rust-live.toggle.captura",
+      "Icon": "images/captura",
+      "States": [
+        {
+          "Image": "images/captura-tecla",
+          "TitleAlignment": "middle",
+          "FontSize": "12"
+        }
+      ],
+      "Controllers": [
+        "Keypad"
+      ],
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "Name": "Captura",
+      "Tooltip": "Guarda una imagen de lo que sale al aire"
+    },
+    {
+      "UUID": "com.rust-live.toggle.escena",
+      "Icon": "images/escena",
+      "States": [
+        {
+          "Image": "images/escena-tecla",
+          "TitleAlignment": "middle",
+          "FontSize": "12"
+        }
+      ],
+      "Controllers": [
+        "Keypad"
+      ],
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "Name": "Ir a una escena",
+      "Tooltip": "Cambia de escena",
+      "PropertyInspectorPath": "opciones.html"
+    },
+    {
+      "UUID": "com.rust-live.toggle.fuente",
+      "Icon": "images/fuente",
+      "States": [
+        {
+          "Image": "images/fuente-tecla",
+          "TitleAlignment": "middle",
+          "FontSize": "12"
+        }
+      ],
+      "Controllers": [
+        "Keypad"
+      ],
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "Name": "Mostrar u ocultar",
+      "Tooltip": "Muestra u oculta una fuente de una escena",
+      "PropertyInspectorPath": "opciones.html"
+    },
+    {
+      "UUID": "com.rust-live.toggle.silenciar",
+      "Icon": "images/silenciar",
+      "States": [
+        {
+          "Image": "images/silenciar-tecla",
+          "TitleAlignment": "middle",
+          "FontSize": "12"
+        }
+      ],
+      "Controllers": [
+        "Keypad"
+      ],
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "Name": "Silenciar",
+      "Tooltip": "Silencia una fuente o le devuelve el sonido",
+      "PropertyInspectorPath": "opciones.html"
+    },
+    {
+      "UUID": "com.rust-live.toggle.volumen",
+      "Icon": "images/volumen",
+      "States": [
+        {
+          "Image": "images/volumen-tecla",
+          "TitleAlignment": "middle",
+          "FontSize": "12"
+        }
+      ],
+      "Controllers": [
+        "Keypad"
+      ],
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "Name": "Subir o bajar volumen",
+      "Tooltip": "Cambia el volumen de una fuente",
+      "PropertyInspectorPath": "opciones.html"
+    },
+    {
+      "UUID": "com.rust-live.toggle.reiniciar",
+      "Icon": "images/reiniciar",
+      "States": [
+        {
+          "Image": "images/reiniciar-tecla",
+          "TitleAlignment": "middle",
+          "FontSize": "12"
+        }
+      ],
+      "Controllers": [
+        "Keypad"
+      ],
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "Name": "Reiniciar una fuente",
+      "Tooltip": "Vuelve a empezar un video, una cámara o una página",
+      "PropertyInspectorPath": "opciones.html"
+    },
+    {
+      "UUID": "com.rust-live.toggle.estudio",
+      "Icon": "images/estudio",
+      "States": [
+        {
+          "Image": "images/estudio-tecla",
+          "TitleAlignment": "middle",
+          "FontSize": "12"
+        }
+      ],
+      "Controllers": [
+        "Keypad"
+      ],
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "Name": "Modo estudio",
+      "Tooltip": "Prende o apaga el modo estudio"
+    },
+    {
+      "UUID": "com.rust-live.toggle.alaire",
+      "Icon": "images/alaire",
+      "States": [
+        {
+          "Image": "images/alaire-tecla",
+          "TitleAlignment": "middle",
+          "FontSize": "12"
+        }
+      ],
+      "Controllers": [
+        "Keypad"
+      ],
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "Name": "Pasar al aire",
+      "Tooltip": "Con modo estudio, manda la escena preparada"
+    },
+    {
+      "UUID": "com.rust-live.toggle.previa",
+      "Icon": "images/previa",
+      "States": [
+        {
+          "Image": "images/previa-tecla",
+          "TitleAlignment": "middle",
+          "FontSize": "12"
+        }
+      ],
+      "Controllers": [
+        "Keypad"
+      ],
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "Name": "Vista previa siempre en vivo",
+      "Tooltip": "En vivo siempre, o en pausa al usar otra ventana"
+    },
+    {
+      "UUID": "com.rust-live.toggle.plataforma",
+      "Icon": "images/plataforma",
+      "States": [
+        {
+          "Image": "images/plataforma-tecla",
+          "TitleAlignment": "middle",
+          "FontSize": "12"
+        }
+      ],
+      "Controllers": [
+        "Keypad"
+      ],
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "Name": "Plataforma on/off",
+      "Tooltip": "Prende o pausa una plataforma sin cortar las demás",
+      "PropertyInspectorPath": "opciones.html"
+    },
+    {
+      "UUID": "com.rust-live.toggle.preset",
+      "Icon": "images/preset",
+      "States": [
+        {
+          "Image": "images/preset-tecla",
+          "TitleAlignment": "middle",
+          "FontSize": "12"
+        }
+      ],
+      "Controllers": [
+        "Keypad"
+      ],
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "Name": "Poner título y categoría",
+      "Tooltip": "Pone uno de tus presets en Twitch y Kick",
+      "PropertyInspectorPath": "opciones.html"
+    },
+    {
+      "UUID": "com.rust-live.toggle.bot",
+      "Icon": "images/bot",
+      "States": [
+        {
+          "Image": "images/bot-tecla",
+          "TitleAlignment": "middle",
+          "FontSize": "12"
+        }
+      ],
+      "Controllers": [
+        "Keypad"
+      ],
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "Name": "Reiniciar el bot",
+      "Tooltip": "Reinicia el bot de los chats"
+    },
+    {
+      "UUID": "com.rust-live.toggle.deshacer",
+      "Icon": "images/deshacer",
+      "States": [
+        {
+          "Image": "images/deshacer-tecla",
+          "TitleAlignment": "middle",
+          "FontSize": "12"
+        }
+      ],
+      "Controllers": [
+        "Keypad"
+      ],
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "Name": "Deshacer",
+      "Tooltip": "Deshace el último cambio del estudio"
+    },
+    {
+      "UUID": "com.rust-live.toggle.rehacer",
+      "Icon": "images/rehacer",
+      "States": [
+        {
+          "Image": "images/rehacer-tecla",
+          "TitleAlignment": "middle",
+          "FontSize": "12"
+        }
+      ],
+      "Controllers": [
+        "Keypad"
+      ],
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "Name": "Rehacer",
+      "Tooltip": "Rehace lo que se deshizo"
     }
   ],
   "Name": "Rust Live",
-  "Version": "1.0.0",
+  "Version": "1.1.0",
   "APIVersion": "1.0",
   "SDKVersion": 1,
   "Author": "Rust Live",
-  "Description": "Botón de delay de Rust Live: verde con los segundos de delay, rojo cuando no hay delay.",
+  "Description": "Maneja todo Rust Live: transmisión, grabación, escenas, audio, delay, plataformas y título. Cada tecla muestra cómo está lo suyo.",
   "Icon": "images/icon",
   "CategoryIcon": "images/icon",
   "Category": "Rust Live",

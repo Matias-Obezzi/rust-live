@@ -2,63 +2,139 @@
 <html>
 <head><meta charset="utf-8"><title>Rust Live</title></head>
 <body>
-<!-- config.js lo escribe Rust Live al instalar el botón (Configuración → Botonera): define BRIDGE y TOKEN -->
+<!-- config.js lo escribe Rust Live al instalar los botones (Ajustes → Stream Deck y celular): define BRIDGE y TOKEN -->
 <script src="config.js"></script>
+<script src="iconos.js"></script>
 <script>
-// Botón de StreamDock: al tocarlo activa o saca el delay; la tecla muestra el estado del puente.
-let ws, state;
-const keys = new Map();  // context de cada tecla -> última imagen enviada
+// Las teclas de Rust Live: cada una muestra cómo está lo suyo y al tocarla lo cambia.
+const ROJO = '#dc2626', VERDE = '#16a34a', GRIS = '#3f3f46', LILA = '#6d4fd1', AMARILLO = '#b45309';
+let ws, todo, pidiendo = false;
+const teclas = new Map(); // context de cada tecla -> { accion, set, ultima }
 
-function lines(s) {
-  if (!s) return ['#3f3f46', 'SIN', 'PUENTE'];
-  if (s.mode === 'live') return ['#dc2626', 'DELAY', 'OFF'];
-  if (s.mode === 'filler') return ['#16a34a', 'ACTIVANDO', `${s.filler_left}s`];
-  return ['#16a34a', 'DELAY', `${Math.round(s.delay)}s`];
+const reloj = s => [...(s >= 3600 ? [Math.floor(s / 3600)] : []), Math.floor(s / 60) % 60, s % 60].map((n, i) => i ? String(n).padStart(2, '0') : n).join(':');
+const de = (lista, id) => (lista || []).find(x => x.id === id);
+const FALTA = [GRIS, 'TOCÁ', 'ELEGIR'], NO_ESTA = [GRIS, 'YA NO', 'ESTÁ'];
+const orden = accion => ({ que: 'estudio', accion });
+
+// [color, texto chico, texto grande, qué mandar al tocarla]. `e` es el estudio y `set`, lo elegido en las opciones de la tecla
+const TECLAS = {
+  action: ({ delay: d }) => !d ? [GRIS, 'DELAY', '—'] : d.mode === 'live' ? [ROJO, 'DELAY', 'OFF'] : d.mode === 'filler' ? [VERDE, 'ACTIVANDO', `${d.filler_left}s`] : [VERDE, 'DELAY', `${Math.round(d.delay)}s`],
+  transmitir: (_, e) => [...(e.al_aire != null ? [ROJO, 'AL AIRE', reloj(e.al_aire)] : e.transmitiendo ? [AMARILLO, 'VIVO', 'VOLVIENDO'] : [GRIS, 'SALIR', 'AL AIRE']), orden('ToggleStream')],
+  grabar: (_, e) => [...(e.grabando == null ? [GRIS, '', 'GRABAR'] : [e.pausada ? AMARILLO : ROJO, e.pausada ? 'EN PAUSA' : 'GRABANDO', reloj(e.grabando)]), orden('ToggleRecord')],
+  pausar: (_, e) => [...(e.grabando == null ? [GRIS, 'SIN', 'GRABAR'] : e.pausada ? [AMARILLO, 'TOCÁ PARA', 'SEGUIR'] : [LILA, 'GRABACIÓN', 'PAUSAR']), orden('TogglePause')],
+  recordar: (_, e) => [e.recordando ? VERDE : GRIS, e.recordando ? 'RECUERDA' : 'RECORDAR', `${e.recuerda}s`, orden('ToggleReplay')],
+  guardar: (_, e) => [e.recordando ? LILA : GRIS, 'GUARDAR', `${e.recuerda}s`, orden('SaveReplay')],
+  captura: () => [LILA, '', 'CAPTURA', orden('Screenshot')],
+  escena: (_, e, set) => {
+    const s = de(e.escenas, set.escena);
+    if (!s) return set.escena ? NO_ESTA : FALTA;
+    return [e.programa === s.id ? ROJO : e.preparada === s.id ? AMARILLO : GRIS, 'ESCENA', s.nombre, orden({ Scene: s.id })];
+  },
+  fuente: (_, e, set) => {
+    const s = de(e.escenas, set.escena), i = de(s?.items, set.item);
+    if (!i) return set.item ? NO_ESTA : FALTA;
+    return [i.visible ? VERDE : GRIS, i.visible ? 'SE VE' : 'OCULTA', i.nombre, orden({ ToggleItem: [s.id, i.id] })];
+  },
+  silenciar: (_, e, set) => {
+    const f = de(e.fuentes, set.fuente);
+    if (!f) return set.fuente ? NO_ESTA : FALTA;
+    return [f.silenciada ? ROJO : VERDE, f.silenciada ? 'SILENCIO' : 'SUENA', f.nombre, orden({ ToggleMute: f.id })];
+  },
+  volumen: (_, e, set) => {
+    const f = de(e.fuentes, set.fuente), paso = set.paso || 3;
+    if (!f) return set.fuente ? NO_ESTA : FALTA;
+    return [LILA, `${paso > 0 ? '+' : '−'} ${f.nombre}`, `${f.db.toFixed(0)} dB`, { que: 'estudio', fuente: f.id, volumen: paso }];
+  },
+  reiniciar: (_, e, set) => {
+    const f = de(e.fuentes, set.fuente);
+    return f ? [LILA, 'REINICIAR', f.nombre, { que: 'estudio', fuente: f.id, reiniciar: true }] : set.fuente ? NO_ESTA : FALTA;
+  },
+  estudio: (_, e) => [e.estudio ? VERDE : GRIS, 'ESTUDIO', e.estudio ? 'ON' : 'OFF', orden('ToggleStudio')],
+  alaire: (_, e) => [e.estudio ? ROJO : GRIS, 'PASAR', 'AL AIRE', orden('Transition')],
+  previa: (_, e) => [e.previa_viva ? VERDE : GRIS, 'PREVIA', e.previa_viva ? 'EN VIVO' : 'PAUSA', orden('TogglePreview')],
+  plataforma: (t, _, set) => {
+    const p = de(t.plataformas, set.plataforma);
+    if (!p) return set.plataforma ? NO_ESTA : FALTA;
+    const [color, texto] = !p.activa ? [GRIS, 'PAUSADA'] : p.estado === 'live' ? [ROJO, 'AL AIRE'] : p.estado === 'error' ? [AMARILLO, 'CON ERROR'] : [VERDE, 'LISTA'];
+    return [color, texto, p.nombre, { que: 'plataforma', id: p.id, activa: !p.activa }];
+  },
+  preset: (t, _, set) => !set.preset ? FALTA : t.presets.includes(set.preset) ? [LILA, 'TÍTULO', set.preset, { que: 'preset', nombre: set.preset }] : NO_ESTA,
+  bot: () => [LILA, 'REINICIAR', 'BOT', { que: 'bot' }],
+  deshacer: () => [LILA, '', 'DESHACER', { que: 'paso', accion: 'deshacer' }],
+  rehacer: () => [LILA, '', 'REHACER', { que: 'paso', accion: 'rehacer' }],
+};
+const SIN_ESTUDIO = new Set(['action', 'plataforma', 'preset', 'bot']);
+
+function estado({ accion, set }) {
+  if (!todo || (!todo.estudio && !SIN_ESTUDIO.has(accion))) return [GRIS, 'RUST LIVE', 'CERRADO'];
+  return TECLAS[accion](todo, todo.estudio || {}, set);
 }
 
-function fit(g, text, size, y) {  // achica la letra hasta que entre en la tecla
-  do g.font = `bold ${size--}px sans-serif`; while (g.measureText(text).width > 128 && size > 10);
-  g.fillText(text, 72, y);
+// los dibujos se cargan una vez: adentro de un data: no ensucian el canvas
+const dibujos = {};
+for (const [k, v] of Object.entries(ICONOS)) {
+  dibujos[k] = new Image();
+  dibujos[k].onload = () => teclas.forEach(t => { if (t.accion === k) { t.ultima = null; mostrar(); } });
+  dibujos[k].src = 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${v}</svg>`);
 }
 
-function image(s) {
-  const [bg, small, big] = lines(s);
+function entra(g, texto, letra, y) { // achica la letra hasta que entre en la tecla; si ni así, la corta
+  do g.font = `bold ${letra--}px sans-serif`; while (g.measureText(texto).width > 132 && letra > 18);
+  while (g.measureText(texto).width > 132) texto = texto.replace(/.…?$/u, '…');
+  g.fillText(texto, 72, y);
+}
+
+function imagen(t) {
+  const [color, chico, grande] = estado(t);
   const c = document.createElement('canvas');
   c.width = c.height = 144;
   const g = c.getContext('2d');
-  g.fillStyle = bg;
+  g.fillStyle = color;
   g.fillRect(0, 0, 144, 144);
+  const d = dibujos[t.accion];
+  if (d?.complete) g.drawImage(d, 48, 12);
   g.fillStyle = '#fff';
   g.textAlign = 'center';
   g.textBaseline = 'middle';
-  fit(g, small, 22, 44);
-  fit(g, big, 52, 92);
+  if (chico) entra(g, chico, 21, 78);
+  entra(g, grande, 38, chico ? 112 : 100);
   return c.toDataURL('image/png');
 }
 
-function render() {
-  const img = image(state);
-  for (const [context, last] of keys) {
-    if (last === img || !ws || ws.readyState !== 1) continue;
-    ws.send(JSON.stringify({ event: 'setImage', context, payload: { image: img, target: 0 } }));
-    keys.set(context, img);
+function mostrar() {
+  if (!ws || ws.readyState !== 1) return;
+  for (const [context, t] of teclas) {
+    const image = imagen(t);
+    if (image === t.ultima) continue;
+    ws.send(JSON.stringify({ event: 'setImage', context, payload: { image, target: 0 } }));
+    t.ultima = image;
   }
 }
 
-async function poll() {
-  try { state = await (await fetch(BRIDGE + '/api/deck', { cache: 'no-store' })).json(); }
-  catch { state = null; }
-  render();
+async function pedir() {
+  if (pidiendo || !teclas.size) return;
+  pidiendo = true;
+  try {
+    const r = await fetch(`${BRIDGE}/api/deck/todo?${encodeURIComponent(TOKEN)}`, { cache: 'no-store' });
+    todo = r.ok ? await r.json() : null;
+  } catch { todo = null; }
+  pidiendo = false;
+  mostrar();
 }
 
-async function toggle(context) {
+async function tocar(context, { accion, set }) {
   try {
-    const r = await fetch(`${BRIDGE}/api/deck/toggle?${encodeURIComponent(TOKEN)}`, { method: 'POST' });
+    if (!todo) await pedir(); // en una multiacción puede no haber ninguna tecla a la vista
+    const ruta = accion === 'action' ? '/api/deck/toggle' : '/api/deck/accion';
+    const que = estado({ accion, set })[3];
+    if (accion !== 'action' && !que) throw 'sin elegir';
+    const r = await fetch(`${BRIDGE}${ruta}?${encodeURIComponent(TOKEN)}`, { method: 'POST', body: que && JSON.stringify(que) });
     if (!r.ok) throw r;
+    if (['guardar', 'captura', 'preset', 'bot'].includes(accion)) ws.send(JSON.stringify({ event: 'showOk', context }));
   } catch {
     ws.send(JSON.stringify({ event: 'showAlert', context }));
   }
-  poll();
+  setTimeout(pedir, 150);
 }
 
 function connect(port, uuid, registerEvent) {
@@ -66,17 +142,18 @@ function connect(port, uuid, registerEvent) {
   ws.onopen = () => ws.send(JSON.stringify({ event: registerEvent, uuid }));
   ws.onmessage = e => {
     const m = JSON.parse(e.data);
-    if (m.event === 'willAppear') { keys.set(m.context, null); render(); }
-    if (m.event === 'willDisappear') keys.delete(m.context);
-    if (m.event === 'keyUp') toggle(m.context);
+    const t = { accion: m.action?.split('.').pop(), set: m.payload?.settings || {} };
+    if (!TECLAS[t.accion]) return;
+    if (m.event === 'willAppear' || m.event === 'didReceiveSettings') { teclas.set(m.context, t); mostrar(); pedir(); }
+    if (m.event === 'willDisappear') teclas.delete(m.context);
+    if (m.event === 'keyUp') tocar(m.context, t);
   };
 }
 window.connectElgatoStreamDeckSocket = window.connectMiraBoxSDSocket = window.connectSDSocket = connect;
 
 // timer en un worker: la página del plugin está oculta y el navegador frena los setInterval normales
 const tick = new Worker(URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 1000)'])));
-tick.onmessage = poll;
-poll();
+tick.onmessage = pedir;
 </script>
 </body>
 </html>

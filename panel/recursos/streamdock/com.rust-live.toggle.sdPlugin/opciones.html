@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Opciones de la tecla</title>
+<style>
+  body { margin: 12px; font: 13px system-ui, sans-serif; color: #e4e4e7; background: #2d2d2d; }
+  label { display: grid; gap: 4px; margin-bottom: 10px; }
+  select { padding: 6px 8px; font: inherit; color: inherit; background: #1e1f28; border: 1px solid #4a4e5c; border-radius: 6px; }
+  p { color: #a1a1aa; }
+</style>
+</head>
+<body>
+<form id="f"></form>
+<p id="aviso" role="status">Cargando…</p>
+<script src="config.js"></script>
+<script>
+// Qué escena, fuente o plataforma maneja la tecla.
+let ws, yo, set = {}, accion = '', todo;
+const f = document.getElementById('f'), aviso = document.getElementById('aviso');
+
+function campo(nombre, clave, opciones, alCambiar) {
+  const l = document.createElement('label'), s = document.createElement('select');
+  const vale = opciones.some(o => o[0] === set[clave]);
+  if (!vale) s.add(new Option('Elegí…', ''));
+  opciones.forEach(([v, t], i) => s.add(new Option(t, i, false, v === set[clave])));
+  s.onchange = () => {
+    if (s.value === '') return;
+    set[clave] = opciones[s.value][0];
+    alCambiar?.();
+    ws.send(JSON.stringify({ event: 'setSettings', context: yo, payload: set }));
+    armar();
+  };
+  l.append(nombre, s);
+  f.append(l);
+}
+
+const lista = (l, si = () => true) => (l || []).filter(si).map(x => [x.id, x.nombre]);
+
+function armar() {
+  f.replaceChildren();
+  const e = todo?.estudio || {};
+  const cerrado = !todo || (!todo.estudio && !['plataforma', 'preset'].includes(accion));
+  aviso.textContent = cerrado ? 'Abrí Rust Live para elegir.' : '';
+  if (cerrado) return;
+  if (accion === 'escena') campo('Escena', 'escena', lista(e.escenas));
+  if (accion === 'fuente') {
+    campo('Escena', 'escena', lista(e.escenas), () => delete set.item);
+    const s = e.escenas.find(x => x.id === set.escena);
+    if (s) campo('Fuente', 'item', lista(s.items));
+  }
+  if (accion === 'silenciar' || accion === 'volumen') campo('Fuente de audio', 'fuente', lista(e.fuentes, x => x.audio));
+  if (accion === 'volumen') {
+    set.paso ||= 3;
+    campo('Al tocarla', 'paso', [[1, 'Sube 1 dB'], [3, 'Sube 3 dB'], [6, 'Sube 6 dB'], [-1, 'Baja 1 dB'], [-3, 'Baja 3 dB'], [-6, 'Baja 6 dB']]);
+  }
+  if (accion === 'reiniciar') campo('Fuente', 'fuente', lista(e.fuentes));
+  if (accion === 'plataforma') {
+    campo('Plataforma', 'plataforma', lista(todo.plataformas));
+    if (!todo.plataformas.length) aviso.textContent = 'Todavía no hay ninguna: agregala en Ajustes → Plataformas.';
+  }
+  if (accion === 'preset') {
+    campo('Preset', 'preset', todo.presets.map(p => [p, p]));
+    if (!todo.presets.length) aviso.textContent = 'Todavía no hay presets: guardá uno en Título y categoría.';
+  }
+}
+
+async function pedir() {
+  try {
+    const r = await fetch(`${BRIDGE}/api/deck/todo?${encodeURIComponent(TOKEN)}`, { cache: 'no-store' });
+    todo = r.ok ? await r.json() : null;
+  } catch { todo = null; }
+  armar();
+  if (!todo?.estudio) setTimeout(pedir, 2000); // se completa solo al abrir Rust Live
+}
+
+function connect(port, uuid, registerEvent, info, actionInfo) {
+  const a = typeof actionInfo === 'string' ? JSON.parse(actionInfo) : actionInfo;
+  yo = uuid;
+  accion = a.action.split('.').pop();
+  set = a.payload?.settings || {};
+  ws = new WebSocket('ws://127.0.0.1:' + port);
+  ws.onopen = () => ws.send(JSON.stringify({ event: registerEvent, uuid }));
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if (m.event === 'didReceiveSettings') { set = m.payload.settings || {}; armar(); }
+  };
+  pedir();
+}
+window.connectElgatoStreamDeckSocket = window.connectMiraBoxSDSocket = window.connectSDSocket = connect;
+</script>
+</body>
+</html>

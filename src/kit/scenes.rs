@@ -40,17 +40,20 @@ pub fn save(v: &Value) -> Res<()> {
     write_json(&dir().join("escenas-canal.json"), &clean.into())
 }
 
-/// Pone el preset en las plataformas conectadas y devuelve lo que pasó.
-fn apply(scene: &str, name: &str) {
-    let Some(mut p) = channel::presets().into_iter().find(|p| str_of(p, "nombre") == name) else { return };
+/// Pone el preset en las plataformas conectadas y devuelve lo que pasó en cada una.
+pub fn place(name: &str) -> Res<Value> {
+    let mut p = channel::presets().into_iter().find(|p| str_of(p, "nombre") == name).ok_or("Ese preset ya no está.")?;
     let on: Vec<&str> = channel::BOTH.into_iter().filter(|p| channel::token_file(p).exists()).collect();
-    let r = if on.is_empty() {
-        json!({ "error": "Falta conectar tu cuenta de Twitch o de Kick en Ajustes → Plataformas" })
-    } else {
-        let ids: Map<String, Value> = p["categorias"].as_object().into_iter().flatten().map(|(k, c)| (k.clone(), c["id"].clone())).collect();
-        (p["plataformas"], p["categorias"]) = (json!(on), ids.into());
-        channel::save(&p).unwrap_or_else(|e| json!({ "error": e }))
-    };
+    if on.is_empty() {
+        return Err("Falta conectar tu cuenta de Twitch o de Kick en Ajustes → Plataformas".into());
+    }
+    let ids: Map<String, Value> = p["categorias"].as_object().into_iter().flatten().map(|(k, c)| (k.clone(), c["id"].clone())).collect();
+    (p["plataformas"], p["categorias"]) = (json!(on), ids.into());
+    channel::save(&p)
+}
+
+fn apply(scene: &str, name: &str) {
+    let r = place(name).unwrap_or_else(|e| json!({ "error": e }));
     crate::log(&format!("Escena «{scene}»: preset «{name}»: {r}"));
     STATE.lock()["ultimo"] = json!({ "escena": scene, "preset": name, "cuando": now(), "resultado": r });
 }

@@ -9,6 +9,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
 /// Lo que se muestra en vez de una clave. Si vuelve en un cambio, queda la que había.
@@ -27,6 +28,8 @@ pub fn serve(sh: &Arc<Shared>) {
             "/captura" => picture(&s),
             "/estado" => ask(&s, json!({ "pedido": "estado" })).map(|v| state(&s, v)),
             "/cambiar" => ask(&s, json!({ "pedido": "cambiar", "cambios": body["cambios"] })),
+            "/botonera" => Ok(deck(&s)),
+            "/boton" => press(&s, &body),
             "/accion" => ask(&s, json!({ "pedido": "accion", "accion": body["accion"], "fuente": body["fuente"] })),
             _ => return Reply::empty(404),
         }
@@ -50,6 +53,56 @@ fn state(sh: &Shared, mut v: Value) -> Value {
     (v["segundos_al_aire"], v["segundos_grabando"]) = (seconds(&o.stream).into(), seconds(&o.record).into());
     v["rendimiento"] = json!({ "fps": s.fps, "ms_por_cuadro": s.render_ms, "cuadros_atrasados": s.lagged, "cpu": s.cpu, "memoria_mb": s.memory });
     v
+}
+
+/// Lo que muestran las teclas de la botonera. Se pide cada segundo: sale de lo publicado, sin frenar la ventana.
+fn deck(sh: &Shared) -> Value {
+    let (p, o) = (sh.project(), sh.outputs.lock());
+    let seconds = |o: &Option<crate::output::Output>| o.as_ref().map(|o| o.time().as_secs());
+    let name = |id: Id| p.source(id).map_or("", |s| &s.name);
+    json!({
+        "transmitiendo": sh.on_air.load(Relaxed), "al_aire": seconds(&o.stream), "grabando": seconds(&o.record), "pausada": o.paused,
+        "recordando": o.replay.is_some(), "recuerda": p.settings.replay_seconds, "estudio": p.studio, "previa_viva": !p.settings.pause_preview,
+        "programa": p.program, "preparada": p.studio.then_some(p.preview),
+        "escenas": p.scenes.iter().map(|s| json!({
+            "id": s.id, "nombre": s.name, "items": s.items.iter().map(|i| json!({ "id": i.id, "nombre": name(i.source), "visible": i.visible })).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+        "fuentes": p.sources.iter().map(|s| json!({
+            "id": s.id, "nombre": s.name, "audio": s.kind.has_audio(), "silenciada": s.audio.muted, "db": s.audio.db,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+/// Una tecla de la botonera. El error se ve en la tecla.
+fn press(sh: &Shared, v: &Value) -> Res<Value> {
+    let p = sh.project();
+    let source = || v["fuente"].as_u64().and_then(|id| p.source(id)).ok_or("Esa fuente ya no está.");
+    if let Some(step) = v["volumen"].as_f64() {
+        let s = source()?;
+        sh.send(Cmd::Volume(s.id, (s.audio.db + step as f32).clamp(-60., 26.)));
+        return Ok(json!({}));
+    }
+    if v["reiniciar"] == true {
+        sh.restart.lock().push(source()?.id);
+        return Ok(json!({}));
+    }
+    let a: Action = serde_json::from_value(v["accion"].clone()).map_err(|_| "No conozco esa acción.")?;
+    let o = sh.outputs.lock();
+    let (recording, remembering) = (o.record.is_some(), o.replay.is_some());
+    drop(o);
+    let why = match a {
+        Action::Scene(id) if p.scene(id).is_none() => "Esa escena ya no está.",
+        Action::ToggleMute(id) if p.source(id).is_none() => "Esa fuente ya no está.",
+        Action::ToggleItem(s, i) if !p.scene(s).is_some_and(|s| s.items.iter().any(|x| x.id == i)) => "Esa fuente ya no está en la escena.",
+        Action::TogglePause if !recording => "No está grabando.",
+        Action::SaveReplay if !remembering => "No está recordando los últimos segundos.",
+        Action::Transition if !p.studio => "El modo estudio está apagado.",
+        _ => {
+            sh.send(Cmd::Do(a));
+            return Ok(json!({}));
+        }
+    };
+    Err(why.into())
 }
 
 /// Lo que sale al aire, achicado para que le sirva a un modelo.
@@ -335,7 +388,7 @@ pub fn edit(old: &Project, changes: &Value, busy: bool) -> Res<Project> {
     check(&p)?;
     let video = |p: &Project| (p.settings.width, p.settings.height, p.settings.out_width, p.settings.out_height, p.settings.fps, p.settings.scaling);
     if busy && video(old) != video(&p) {
-        return Err("Para cambiar la resolución o los cuadros por segundo, primero hay que cortar la transmisión, la grabación y la repetición.".into());
+        return Err("Para cambiar la resolución o los cuadros por segundo, primero hay que cortar la transmisión, la grabación y «Recordar los últimos segundos».".into());
     }
     p.collect_unused();
     Ok(p)
@@ -451,6 +504,21 @@ mod tests {
         p.settings.stream.key = "secreta".into();
         p.sources[1].afx.push(Filter { id: 90, name: "v".into(), enabled: true, fx: AudioFx::Vst { path: "a.dll".into(), state: "datos".into() } });
         p
+    }
+
+    #[test]
+    fn the_deck_only_presses_what_exists() {
+        let (sh, rx) = Shared::new(Project::default());
+        let d = deck(&sh);
+        assert_eq!((&d["programa"], &d["escenas"][0]["id"], &d["fuentes"][0]["nombre"]), (&json!(1), &json!(1), &json!("Audio del escritorio")));
+        assert!(press(&sh, &json!({ "accion": { "ToggleMute": 2 } })).is_ok());
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Do(Action::ToggleMute(2)))));
+        assert!(press(&sh, &json!({ "fuente": 3, "volumen": -3 })).is_ok());
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Volume(3, db)) if db == -3.));
+        for bad in [json!({ "accion": { "Scene": 99 } }), json!({ "accion": "SaveReplay" }), json!({ "accion": "Romper" }), json!({ "fuente": 99, "volumen": 3 }), json!({})] {
+            assert!(press(&sh, &bad).is_err(), "{bad}");
+        }
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

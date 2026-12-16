@@ -141,6 +141,7 @@ impl Panel {
             return p.and_then(|p| std::fs::read(&p).ok()).map_or(Reply::empty(404), |b| Reply::new(200, kind_of(name), b));
         }
         match path.as_str() {
+            "/api/deck/todo" => return if self.deck_key(q, here) { Reply::json(deck::everything()) } else { Reply::empty(403) },
             "/mcp" => {
                 let mut r = Reply::empty(405); // el MCP solo habla por POST
                 r.headers.push(("Allow", "POST".into()));
@@ -194,6 +195,12 @@ impl Panel {
         match path.as_str() {
             // botón de StreamDock: la clave la revisa el núcleo
             "/api/deck/toggle" => return core("POST", &format!("{path}?{}", q.query), b""),
+            "/api/deck/accion" => {
+                if !self.deck_key(q, here) {
+                    return Reply::empty(403);
+                }
+                return q.json().map_or_else(|e| e, |s| deck::press(&s).into());
+            }
             "/mcp" => return self.mcp(q, here),
             _ => {}
         }
@@ -258,6 +265,12 @@ impl Panel {
             "/api/config/conectar" => accounts::start(str_of(&s, "tipo")).into(),
             _ => Reply::empty(404),
         }
+    }
+
+    /// La clave que se le instaló a la botonera: sin ella, una página web no ve las escenas ni maneja nada.
+    fn deck_key(&self, q: &Request, here: bool) -> bool {
+        let key = config("config.json").map_or(String::new(), |c| str_of(&c, "deck_token").into());
+        here && !key.is_empty() && same_secret(&unquote(&q.query), &key)
     }
 
     /// Con una clave propia: así ninguna página web puede tocar el delay.

@@ -1,6 +1,6 @@
-//! El botón de delay en una botonera: Stream Deck (Elgato) o StreamDock (Mirabox). Es el mismo plugin en las dos. La tecla muestra
-//! el estado del delay y al tocarla lo activa o lo saca.
-use super::{DECK, Res, write_json};
+//! Los botones para una botonera: Stream Deck (Elgato) o StreamDock (Mirabox). Es el mismo plugin en las dos. Cada tecla muestra
+//! cómo está lo suyo (al aire, silenciado, los segundos de delay) y al tocarla lo cambia.
+use super::{DECK, Res, botcfg, call, channel, scenes, str_of, write_json};
 use crate::win::{self, Process};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -67,6 +67,37 @@ pub fn install(port: u16, token: &str) -> Res<Value> {
         done.push(json!({ "nombre": name, "reiniciada": restart(exe) }));
     }
     Ok(done.into())
+}
+
+/// Lo que necesitan las teclas y sus opciones. Lo que no contesta queda nulo: la tecla lo dice.
+pub fn everything() -> Value {
+    let core = call("nucleo", "GET", "/api/state", &Value::Null).unwrap_or_default();
+    json!({
+        "estudio": call("mando", "POST", "/botonera", &json!({})).unwrap_or_default(),
+        "delay": if core.is_null() { Value::Null } else { json!({ "mode": core["mode"], "delay": core["delay"], "filler_left": core["filler_left"] }) },
+        "plataformas": core["destinations"].as_array().into_iter().flatten()
+            .map(|d| json!({ "id": d["id"], "nombre": d["name"], "activa": d["enabled"], "estado": d["state"] })).collect::<Vec<_>>(),
+        "presets": channel::presets().iter().map(|p| p["nombre"].clone()).collect::<Vec<_>>(),
+    })
+}
+
+pub fn press(v: &Value) -> Res<Value> {
+    let studio = |path: &str, v: &Value| call("mando", "POST", path, v);
+    match str_of(v, "que") {
+        "estudio" => studio("/boton", v),
+        "paso" => studio("/accion", v), // deshacer y rehacer
+        "plataforma" => call("nucleo", "POST", "/api/destinations/enable", &json!({ "id": v["id"], "enabled": v["activa"] })),
+        "preset" => {
+            let r = scenes::place(str_of(v, "nombre"))?;
+            let bad = r.as_object().into_iter().flatten().find_map(|(_, x)| x["error"].as_str());
+            bad.map_or(Ok(json!({})), |e| Err(e.into()))
+        }
+        "bot" => {
+            botcfg::restart();
+            Ok(json!({}))
+        }
+        _ => Err("No conozco esa acción.".into()),
+    }
 }
 
 #[cfg(test)]
