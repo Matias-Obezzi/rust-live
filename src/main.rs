@@ -79,6 +79,10 @@ pub struct Shared {
     pub kit: Mutex<platforms::Kit>,
     pub restart: Mutex<Vec<Id>>,
     pub screenshot: Mutex<Option<PathBuf>>,
+    /// Última vez que la interfaz mostró el programa: si nadie lo mira, no se le manda.
+    pub seen: Mutex<std::time::Instant>,
+    /// Hay un proyector abierto: el programa va con todos sus cuadros.
+    pub projecting: AtomicBool,
     /// Fuente y filtro cuya ventana de VST hay que abrir.
     pub open_vst: Mutex<Option<(Id, Id)>>,
     /// El próximo cambio de escena va sin transición.
@@ -110,6 +114,8 @@ impl Shared {
             kit: Mutex::default(),
             restart: Mutex::default(),
             screenshot: Mutex::default(),
+            seen: Mutex::new(std::time::Instant::now()),
+            projecting: AtomicBool::new(false),
             open_vst: Mutex::default(),
             cut: AtomicBool::new(false),
             quit: AtomicBool::new(false),

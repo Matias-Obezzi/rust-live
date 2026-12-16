@@ -619,6 +619,8 @@ pub struct Settings {
     pub monitor_device: String,
     pub hotkeys: Vec<Hotkey>,
     pub replay_seconds: u32,
+    /// Sin el foco, la ventana deja quieta la imagen del programa: la placa queda para el juego.
+    pub pause_preview: bool,
 }
 
 impl Default for Settings {
@@ -637,6 +639,7 @@ impl Default for Settings {
             // del delay: Ctrl+Shift+F9 y F10
             hotkeys: vec![Hotkey { action: Action::Delay, keys: vec![0x11, 0x10, 0x78] }, Hotkey { action: Action::Live, keys: vec![0x11, 0x10, 0x79] }],
             replay_seconds: 30,
+            pause_preview: true,
         }
     }
 }

@@ -260,6 +260,10 @@ pub struct App {
     polled: Instant,
     usage: (u64, u64),
     next_draw: Instant,
+    /// Última vez que se tocó algo: recién ahí hace falta dibujar rápido.
+    touched: Instant,
+    /// La vista previa está quieta porque se está usando otra ventana.
+    resting: bool,
     focused: bool,
     leaving: bool,
 }
@@ -313,6 +317,8 @@ pub fn run(sh: Arc<Shared>, rx: Receiver<Cmd>) {
         polled: now,
         usage: (0, 0),
         next_draw: now,
+            touched: now,
+            resting: false,
         focused: true,
         leaving: false,
     };
@@ -437,6 +443,9 @@ impl ApplicationHandler for App {
         if let Some(s) = &mut self.input {
             let _ = s.on_window_event(&g.main.window, &e);
         }
+        if matches!(e, WindowEvent::CursorMoved { .. } | WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } | WindowEvent::KeyboardInput { .. }) {
+            self.touched = Instant::now();
+        }
         match e {
             // transmitiendo, cerrar no corta: queda al lado del reloj
             WindowEvent::CloseRequested if self.streaming && self.sh.tray.load(Relaxed) => _ = unsafe { ShowWindow(hwnd(&g.main.window), SW_HIDE) },
@@ -463,10 +472,15 @@ impl ApplicationHandler for App {
         }
         let now = Instant::now();
         if now >= self.next_draw {
-            self.next_draw = now + Duration::from_millis(if self.focused { 15 } else { 33 });
+            let projecting = self.gfx.as_ref().is_some_and(|g| g.projector.is_some());
+            self.sh.projecting.store(projecting, Relaxed);
+            self.resting = self.p.settings.pause_preview && !projecting && self.gfx.as_ref().is_some_and(|g| !win::in_use(hwnd(&g.main.window)));
+            let wait = if projecting || self.touched.elapsed() < Duration::from_secs(1) { 15 } else if self.resting { 66 } else { 33 };
+            self.next_draw = now + Duration::from_millis(wait);
             if let Some(g) = &self.gfx
                 && !g.main.window.is_minimized().unwrap_or(false)
                 && win::is_visible(hwnd(&g.main.window))
+                && !win::covered(hwnd(&g.main.window))
             {
                 g.main.window.request_redraw();
             } else if let Some(g) = &self.gfx
@@ -972,6 +986,9 @@ impl App {
         let views = *self.sh.views.lock();
         let (Some(g), Some(state)) = (&mut self.gfx, &mut self.input) else { return };
         g.refresh_views(views);
+        if !self.resting {
+            *self.sh.seen.lock() = Instant::now();
+        }
         let window = g.main.window.clone();
         let input = state.take_egui_input(&window);
         (self.chat_at, self.usage_at, self.screens_at, self.page_at) = (None, None, None, None);
@@ -985,7 +1002,8 @@ impl App {
             let c = BACK.to_normalized_gamma_f32();
             unsafe { g.gpu.ctx.ClearRenderTargetView(&rtv, &c) };
             g.renderer.render(&g.gpu.ctx, &rtv, &ctx, render)?;
-            unsafe { g.main.swap.Present(1, DXGI_PRESENT(0)).ok() }
+            // sin esperar al monitor: con un juego pesado esa espera trababa la ventana. El ritmo lo pone `next_draw`
+            unsafe { g.main.swap.Present(0, DXGI_PRESENT(0)).ok() }
         });
         if let Err(e) = drawn {
             crate::log_once(&format!("Dibujo: {e}"));
@@ -1265,8 +1283,13 @@ impl App {
             self.show_chips(ui, &chips[self.chips_up.min(chips.len())..]);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.colored_label(DIM, format!("CPU {:.1} % · {:.0} MB", s.cpu, s.memory));
-                let low = s.fps > 0. && s.fps < self.p.settings.fps as f32 * 0.95;
+                let low = s.fps > 0. && self.sh.outputs.lock().any() && s.fps < self.p.settings.fps as f32 * 0.95;
                 ui.colored_label(if low { YELLOW } else { DIM }, format!("{:.0} fps · {:.1} ms · {} atrasados", s.fps, s.render_ms, s.lagged));
+                let mut live = !self.p.settings.pause_preview;
+                let tip = "Prendido: la vista previa se sigue moviendo aunque uses otra ventana.\nApagado: se pausa al salir de esta ventana y la placa queda para el juego. Lo que sale al aire sigue igual.";
+                if ui.toggle_value(&mut live, "Vista previa siempre en vivo").on_hover_text(tip).changed() {
+                    self.p.settings.pause_preview = !live;
+                }
             });
         });
     }
@@ -1311,6 +1334,10 @@ impl App {
         let uv = Rect::from_min_max(pos2(0., 0.), pos2(1., 1.));
         if let Some((_, _, id)) = self.gfx.as_ref().and_then(|g| g.views[view].as_ref()) {
             ui.painter().image(*id, r, uv, Color32::WHITE);
+        }
+        if self.resting {
+            ui.painter().rect_filled(r, 0, Color32::from_black_alpha(150));
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, "Vista previa en pausa\nTocá la ventana para verla. Lo que sale al aire sigue igual.", FontId::proportional(15.), Color32::WHITE);
         }
         let resp = ui.interact(room, ui.id().with(("vista", view)), if editable { Sense::click_and_drag() } else { Sense::click() });
         if editable {

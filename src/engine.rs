@@ -17,7 +17,8 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant, SystemTime};
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::Graphics::Dxgi::Common::*;
-use windows::core::Result;
+use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::core::{Interface, Result};
 
 /// Una cámara que no se ve en ninguna escena se apaga después de esto: ocultarla y volver a mostrarla no la reinicia.
 const CAMERA_REST: Duration = Duration::from_secs(30);
@@ -350,6 +351,8 @@ struct Slot {
 
 #[derive(Default)]
 struct Encode {
+    /// Cuadros ya entregados, para usar de nuevo su memoria.
+    spare: Vec<Arc<Vec<u8>>>,
     size: (u32, u32),
     scaled: Option<Tex>,
     planes: Option<(Tex, Tex)>,
@@ -366,6 +369,8 @@ pub struct Engine {
     cameras: Vec<(Live, Instant)>,
     scenes: HashMap<Id, Canvas>,
     frame: u64,
+    /// Los cuadros por segundo de ahora: sin salidas son menos que los del proyecto.
+    fps: u32,
     current: Id,
     change: Option<Change>,
     mixed: Option<Tex>,
@@ -375,13 +380,16 @@ pub struct Engine {
 
 impl Engine {
     pub fn new() -> Result<Engine> {
+        let gpu = Gpu::new()?;
+        let _ = unsafe { gpu.dev.cast::<IDXGIDevice>()?.SetGPUThreadPriority(7) }; // adentro del programa, antes que la ventana
         Ok(Engine {
-            gpu: Gpu::new()?,
+            gpu,
             painter: Painter::default(),
             live: HashMap::new(),
             cameras: vec![],
             scenes: HashMap::new(),
             frame: 0,
+            fps: 60,
             current: 0,
             change: None,
             mixed: None,
@@ -436,7 +444,7 @@ impl Engine {
             // cada fuente por separado: si una falla, las demás se siguen viendo
             let r = safe::catch(|| {
                 if is_camera { l.raw = shared } else { l.tick(&self.gpu, &self.painter, s.id, sh)? }
-                if l.used { l.filter(&self.gpu, s, dt, p.settings.fps) } else { Ok(()) }
+                if l.used { l.filter(&self.gpu, s, dt, self.fps) } else { Ok(()) }
             });
             if l.settle(&s.name, r) {
                 sh.feeds.lock().remove(&s.id);
@@ -509,7 +517,7 @@ impl Engine {
                 }
                 self.gpu.draw(&target, "ps_scale", &[Some(tex.srv)], &[[it.scaling as u32 as f32, 0., 0., 0.]], &quad, Some(it.blend));
             }
-            canvas.out = Some(chain(&self.gpu, &scene.fx, &mut canvas.fx, target, dt, p.settings.fps)?);
+            canvas.out = Some(chain(&self.gpu, &scene.fx, &mut canvas.fx, target, dt, self.fps)?);
         }
         let out = canvas.out.clone().unwrap();
         self.scenes.insert(id, canvas);
@@ -629,10 +637,17 @@ impl Engine {
         let full = e.slots.len() == 3;
         if full {
             let slot = &e.slots[e.next];
-            let mut f = Vec::with_capacity((w * h * 3 / 2) as usize);
-            g.read(&slot.y, w as usize, h as usize, &mut f)?;
-            g.read(&slot.uv, w as usize, h as usize / 2, &mut f)?;
-            sh.outputs.lock().video(&Arc::new(f), slot.times);
+            let free = e.spare.iter().position(|f| Arc::strong_count(f) == 1);
+            let mut f = free.map_or_else(Default::default, |i| e.spare.swap_remove(i));
+            let px = Arc::make_mut(&mut f);
+            px.clear();
+            px.reserve_exact((w * h * 3 / 2) as usize);
+            g.read(&slot.y, w as usize, h as usize, px)?;
+            g.read(&slot.uv, w as usize, h as usize / 2, px)?;
+            sh.outputs.lock().video(&f, slot.times);
+            if e.spare.len() < 4 {
+                e.spare.push(f);
+            }
         } else {
             let slot = Slot { y: g.staging(w, h, DXGI_FORMAT_R8_UNORM)?, uv: g.staging(w / 2, h / 2, DXGI_FORMAT_R8G8_UNORM)?, times };
             e.slots.push(slot);
@@ -681,6 +696,14 @@ impl Engine {
     }
 }
 
+/// Sin salidas ni proyector no hace falta más para ver cómo queda.
+const CALM: u32 = 30;
+
+/// Reparte parejo los cuadros que se muestran en la ventana entre los del programa.
+fn shows(n: u64, fps: u32) -> bool {
+    n % fps as u64 * CALM as u64 % (fps as u64) < CALM as u64
+}
+
 pub fn run(sh: &Arc<Shared>) {
     let _ = wasapi::initialize_mta(); // la captura de Windows necesita COM en este hilo
     sh.feeds.lock().clear();
@@ -694,15 +717,19 @@ pub fn run(sh: &Arc<Shared>) {
             return;
         }
     };
+    win::urgent_gpu();
     let mut fps = 0;
     let (mut start, mut done) = (Instant::now(), 0u64);
     let mut last = Instant::now();
     let (mut busy, mut frames, mut since) = (Duration::ZERO, 0u32, Instant::now());
     while !sh.quit.load(Relaxed) {
         let p = sh.project();
-        if p.settings.fps != fps {
-            (fps, start, done) = (p.settings.fps.max(1), Instant::now(), 0);
+        let full = sh.projecting.load(Relaxed);
+        let goal = if full || sh.outputs.lock().any() { p.settings.fps } else { p.settings.fps.min(CALM) }.max(1);
+        if goal != fps {
+            (fps, start, done) = (goal, Instant::now(), 0);
         }
+        engine.fps = fps;
         // el cuadro que toca según el reloj: si el motor se atrasó, el próximo vale por los que faltaron
         let due = start + Duration::from_nanos(done * 1_000_000_000 / fps as u64);
         if let Some(wait) = due.checked_duration_since(Instant::now()) {
@@ -721,7 +748,9 @@ pub fn run(sh: &Arc<Shared>) {
         let shot = sh.screenshot.lock().take();
         let result = engine.render(sh, &p, dt).and_then(|(program, preview)| {
             engine.send(sh, &p.settings, &program, times)?;
-            engine.publish(sh, &program, preview.as_ref())?;
+            if full || shows(now_at, fps) && sh.seen.lock().elapsed() < Duration::from_millis(500) {
+                engine.publish(sh, &program, preview.as_ref())?;
+            }
             shot.map_or(Ok(()), |path| engine.screenshot(&program, path))
         });
         if let Err(e) = result {
@@ -803,6 +832,14 @@ mod tests {
                 assert!(p.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 2), "{p:?}, esperaba {want:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_window_gets_thirty_even_frames() {
+        for (fps, want) in [(10, 10), (24, 24), (30, 30), (50, 30), (60, 30), (144, 30)] {
+            assert_eq!((0..fps as u64).filter(|n| shows(*n, fps)).count(), want, "{fps}");
+        }
+        assert!((0..60).all(|n| shows(n, 60) == (n % 2 == 0)));
     }
 
     #[test]

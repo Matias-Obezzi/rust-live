@@ -72,6 +72,38 @@ pub fn is_visible(h: HWND) -> bool {
     unsafe { IsWindowVisible(h).as_bool() }
 }
 
+/// Si se está usando esa ventana, un panel web de adentro o un diálogo suyo.
+pub fn in_use(h: HWND) -> bool {
+    unsafe { GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) == h }
+}
+
+/// Si otra ventana la tapa entera, como un juego a pantalla completa. Las transparentes (la de Discord, la de la placa) no tapan.
+pub fn covered(h: HWND) -> bool {
+    unsafe {
+        let mut r = RECT::default();
+        // maximizada, la ventana se pasa unos puntos de la pantalla: esto da lo que se ve
+        if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, (&raw mut r).cast(), size_of::<RECT>() as u32).is_err() {
+            return false;
+        }
+        let mut above = h;
+        // el orden puede cambiar mientras se recorre: con un tope no hay vuelta infinita
+        for _ in 0..1000 {
+            let Ok(next) = GetWindow(above, GW_HWNDPREV) else { return false };
+            above = next;
+            let clear = (WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP).0 as i32;
+            if !IsWindowVisible(above).as_bool() || IsIconic(above).as_bool() || GetWindowLongW(above, GWL_EXSTYLE) & clear != 0 {
+                continue;
+            }
+            let (mut o, mut cloaked) = (RECT::default(), 0u32);
+            let _ = DwmGetWindowAttribute(above, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4);
+            if cloaked == 0 && GetWindowRect(above, &mut o).is_ok() && o.left <= r.left && o.top <= r.top && o.right >= r.right && o.bottom >= r.bottom {
+                return true;
+            }
+        }
+        false
+    }
+}
+
 pub fn pump() {
     unsafe {
         let mut m = MSG::default();
@@ -214,6 +246,22 @@ pub fn screens() -> Vec<Screen> {
 /// Este hilo pasa antes que todo: el audio no puede esperar a que un juego suelte el procesador.
 pub fn urgent_thread() {
     let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
+}
+
+/// Le pide a Windows turno en la placa de video antes que el juego, como OBS. Sin permiso de administrador puede decir que no.
+pub fn urgent_gpu() {
+    #[link(name = "gdi32")]
+    unsafe extern "system" {
+        fn D3DKMTSetProcessSchedulingPriorityClass(process: HANDLE, class: i32) -> i32;
+    }
+    const ABOVE: i32 = 3;
+    const HIGH: i32 = 4;
+    let got = [HIGH, ABOVE].into_iter().find(|c| unsafe { D3DKMTSetProcessSchedulingPriorityClass(GetCurrentProcess(), *c) } >= 0);
+    crate::log(match got {
+        Some(HIGH) => "Prioridad en la placa de video: alta.",
+        Some(_) => "Prioridad en la placa de video: más que lo normal.",
+        None => "Prioridad en la placa de video: la común. Abierto como administrador, Windows da más.",
+    });
 }
 
 /// En qué pantalla está una ventana. `None` si está minimizada: ahí Windows la ubica en cualquier lado.
