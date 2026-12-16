@@ -144,9 +144,9 @@ impl Output {
         c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         // si el estudio se cae, ffmpeg no se va con él: ve que se cerró la entrada y termina bien el archivo
         let mut child = c
-            .creation_flags(NO_WINDOW | win::BREAKAWAY)
+            .creation_flags(NO_WINDOW | win::ABOVE_NORMAL | win::BREAKAWAY)
             .spawn()
-            .or_else(|_| c.creation_flags(NO_WINDOW).spawn())
+            .or_else(|_| c.creation_flags(NO_WINDOW | win::ABOVE_NORMAL).spawn())
             .map_err(|e| format!("No se pudo abrir ffmpeg ({e}). Instalalo con: winget install ffmpeg"))?;
 
         let stats = Arc::new(Mutex::new(Stats::default()));

@@ -16,6 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, PCWSTR, PWSTR, w};
 
 pub const NO_WINDOW: u32 = 0x0800_0000;
+pub const ABOVE_NORMAL: u32 = 0x8000;
 /// Para arrancar algo que no se cierre junto con este proceso.
 pub const BREAKAWAY: u32 = 0x0100_0000;
 
@@ -208,6 +209,11 @@ pub fn screens() -> Vec<Screen> {
     let _ = unsafe { EnumDisplayMonitors(None, None, Some(each), LPARAM(&raw mut out as isize)) };
     out.sort_by_key(|s| !s.primary);
     out
+}
+
+/// Este hilo pasa antes que todo: el audio no puede esperar a que un juego suelte el procesador.
+pub fn urgent_thread() {
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
 }
 
 /// En qué pantalla está una ventana. `None` si está minimizada: ahí Windows la ubica en cualquier lado.

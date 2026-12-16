@@ -186,6 +186,8 @@ fn main() {
 
 /// El proceso de la interfaz, el motor, el audio y las salidas.
 fn studio() {
+    use windows::Win32::System::Threading::{ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentProcess, SetPriorityClass};
+    let _ = unsafe { SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS) }; // como OBS: con la PC a full no se traba lo que sale al aire
     unsafe { windows::Win32::Media::timeBeginPeriod(1) }; // esperas de 1 ms: sin esto son de 15
     let (sh, rx) = Shared::new(model::load());
     // antes que nada: si el estudio se cayó al aire, el núcleo no tiene que creer que se cortó a propósito

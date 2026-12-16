@@ -151,6 +151,7 @@ impl Capture {
         let (k, f, s) = (kind.clone(), feed.clone(), stop.clone());
         std::thread::spawn(move || {
             let _ = initialize_mta();
+            win::urgent_thread();
             let mut last = String::new();
             while !s.load(Relaxed) {
                 if let Some(Err(e)) = safe::catch(|| capture_once(&k, &f, &s)) {
@@ -186,6 +187,7 @@ impl Speaker {
         let (n, f, s) = (name.to_string(), feed.clone(), stop.clone());
         std::thread::spawn(move || {
             let _ = initialize_mta();
+            win::urgent_thread();
             let play = || -> WasapiRes<()> {
                 let mut client = device(&n, Direction::Render)?.get_iaudioclient()?;
                 let mode = StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: 200_000 };
@@ -349,6 +351,7 @@ fn add(to: &mut [f32], from: &[f32]) {
 
 pub fn run(sh: &Arc<Shared>) {
     let _ = initialize_mta();
+    win::urgent_thread();
     let mut mixer = Mixer::default();
     let mut next = Instant::now();
     while !sh.quit.load(Relaxed) {
