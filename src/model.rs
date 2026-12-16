@@ -735,7 +735,8 @@ pub enum Action {
 pub fn data_dir() -> PathBuf {
     let dir = std::env::var_os("RUST_OBS_DATOS")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join(".rust-obs"));
+        // las pruebas escriben cuentas y destinos inventados: nunca sobre los de verdad
+        .unwrap_or_else(|| if cfg!(test) { std::env::temp_dir() } else { PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()) }.join(".rust-obs"));
     let _ = std::fs::create_dir_all(&dir);
     dir
 }
