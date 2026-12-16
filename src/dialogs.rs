@@ -1194,6 +1194,7 @@ fn video_fx(ui: &mut Ui, fx: &mut VideoFx) {
             slider(ui, "Suavidad de la mínima", min_smooth, (0., 1.), "");
         }
         Sharpen { amount } => slider(ui, "Nitidez", amount, (0., 1.), ""),
+        Blur { radius } => slider(ui, "Intensidad", radius, (0., 100.), " px"),
         Scale { w, h, scaling, undistort } => {
             resolution(ui, "Resolución", w, h);
             combo(ui, "Filtro de escala", scaling, Scaling::ALL, Scaling::label);

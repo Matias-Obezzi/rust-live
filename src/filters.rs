@@ -8,6 +8,8 @@ use windows::core::Result;
 #[derive(Default)]
 pub struct FxState {
     target: Option<Tex>,
+    /// El desenfoque a medio hacer.
+    half: Option<Tex>,
     offset: [f32; 2],
     ring: VecDeque<Tex>,
     lut: Option<(String, Option<(u32, Srv)>)>,
@@ -104,6 +106,17 @@ impl FxState {
             ),
             VideoFx::LumaKey { max, max_smooth, min, min_smooth } => full(self, "ps_lumakey", &one, &[[*min, *min_smooth, *max, *max_smooth]]),
             VideoFx::Sharpen { amount } => full(self, "ps_sharpen", &one, &[[*amount, 0., 0., 0.]]),
+            VideoFx::Blur { radius } => {
+                // primero a lo ancho y después a lo alto: se ve igual que en las dos a la vez y cuesta mucho menos
+                let half = match self.half.take().filter(|t| (t.w, t.h) == (src.w, src.h)) {
+                    Some(t) => t,
+                    None => gpu.texture(src.w, src.h, RGBA, None)?,
+                };
+                gpu.draw(&half, "ps_blur", &one, &[[1. / src.w as f32, 0., *radius, 0.]], &FULL, None);
+                let out = full(self, "ps_blur", &[Some(half.srv.clone())], &[[0., 1. / src.h as f32, *radius, 0.]]);
+                self.half = Some(half);
+                out
+            }
             VideoFx::Scale { w, h, scaling, undistort } => {
                 let out = self.target(gpu, *w, *h)?;
                 let ratio = (out.w as f32 / out.h as f32) / (src.w as f32 / src.h as f32);
@@ -201,7 +214,7 @@ mod tests {
     #[test]
     fn defaults_keep_the_picture() {
         for fx in VideoFx::all() {
-            if matches!(fx, VideoFx::ChromaKey { .. } | VideoFx::ColorKey { .. } | VideoFx::Scroll { .. }) {
+            if matches!(fx, VideoFx::ChromaKey { .. } | VideoFx::ColorKey { .. } | VideoFx::Scroll { .. } | VideoFx::Blur { .. }) {
                 continue;
             }
             let out = run(fx.clone());
@@ -223,6 +236,17 @@ mod tests {
         let luma = run(VideoFx::LumaKey { max: 1., max_smooth: 0., min: 0.3, min_smooth: 0. });
         assert_eq!(luma[2], [0; 4]);
         near(luma[1], GRAY);
+    }
+
+    #[test]
+    fn blurs_without_losing_light() {
+        for (got, want) in run(VideoFx::Blur { radius: 0. }).into_iter().zip([GREEN, GRAY, RED, [0; 4]]) {
+            near(got, want);
+        }
+        let soft = run(VideoFx::Blur { radius: 30. });
+        assert!(soft[1][1] > soft[1][2] + 10, "el gris no tomó nada del verde: {:?}", soft[1]);
+        assert!(soft[3][3] > 10 && soft[3][3] < 245, "el borde no se suavizó: {:?}", soft[3]);
+        assert!(soft[0][3] == 255, "el borde de la imagen quedó transparente: {:?}", soft[0]);
     }
 
     #[test]

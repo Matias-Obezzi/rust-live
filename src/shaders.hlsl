@@ -174,6 +174,20 @@ float4 ps_sharpen(V i) : SV_Target {
             if (x != 0 || y != 0) around += t0.SampleLevel(lin, i.uv + float2(x, y) * px, 0);
     return float4(clamp(c.rgb * (1 + 8 * p0.x) - around.rgb * p0.x, 0, c.a), c.a);
 }
+// gaussiano en una dirección: p0.xy el paso de un píxel, p0.z el radio. Cada muestra junta dos píxeles.
+float bell(float x) { float s = max(p0.z / 2, 0.01); return exp(-x * x / (2 * s * s)); }
+float4 ps_blur(V i) : SV_Target {
+    float4 sum = t0.SampleLevel(lin, i.uv, 0);
+    float total = 1;
+    [loop] for (float x = 1; x <= p0.z; x += 2) {
+        float a = bell(x), b = bell(x + 1), w = a + b;
+        if (w < 0.00001) break;
+        float2 d = p0.xy * (x + b / w);
+        sum += w * (t0.SampleLevel(lin, i.uv + d, 0) + t0.SampleLevel(lin, i.uv - d, 0));
+        total += 2 * w;
+    }
+    return sum / total;
+}
 // la entrada es scRGB (1.0 = 80 nits, lineal). p0 tipo, blanco SDR, máximo de entrada en nits
 float3 srgb(float3 c) { c = saturate(c); return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1 / 2.4) - 0.055; }
 float4 ps_tonemap(V i) : SV_Target {
