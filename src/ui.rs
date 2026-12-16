@@ -1952,43 +1952,54 @@ impl App {
             (o.record.is_some(), o.replay.is_some(), o.paused)
         };
         let kit = self.sh.kit.lock().clone();
+        // texto, color, ayuda, si se puede tocar y qué hace (nada: elegir la transición)
+        let mut all = vec![(if record { "Parar grabación" } else { "Grabar" }.to_string(), record.then_some(RED), "", true, Some(Action::ToggleRecord))];
+        if record {
+            all.push((if paused { "Seguir grabando" } else { "Pausar" }.into(), None, "", true, Some(Action::TogglePause)));
+        }
+        all.push((if replay { "Apagar repetición" } else { "Prender repetición" }.into(), None, "Recuerda los últimos segundos, para guardarlos cuando pase algo bueno", true, Some(Action::ToggleReplay)));
+        if replay {
+            all.push((format!("Guardar los últimos {} s", self.p.settings.replay_seconds), Some(ACCENT.gamma_multiply(0.6)), "", true, Some(Action::SaveReplay)));
+        }
+        if kit.ready() {
+            let (text, a) = match kit.state["mode"].as_str() {
+                Some("live") | None => ("Activar delay".to_string(), Action::Delay),
+                _ => (format!("Volver al vivo (delay {:.0} s)", kit.state["delay"].as_f64().unwrap_or(0.)), Action::Live),
+            };
+            let busy = kit.state["busy"].as_str().is_some_and(|b| !b.is_empty());
+            all.push((text, None, "Sin cortar la transmisión. Se configura en Ajustes → Delay.", !busy, Some(a)));
+        }
+        all.push((format!("Transición: {}", self.p.transition.kind.label()), None, "Cómo se pasa de una escena a otra, y cuánto tarda", true, None));
+
         let mut act = None;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            ui.vertical_centered_justified(|ui| {
-                let big = |t: &str, fill| egui::Button::new(bold(t).color(Color32::WHITE)).fill(fill).min_size(vec2(0., 32.));
-                if ui.add(if self.streaming { big("Cortar transmisión", RED) } else { big("Transmitir", ACCENT) }).clicked() {
-                    act = Some(Action::ToggleStream);
-                }
-                let rec = if record { big("Parar grabación", RED) } else { egui::Button::new("Grabar").min_size(vec2(0., 28.)) };
-                if ui.add(rec).clicked() {
-                    act = Some(Action::ToggleRecord);
-                }
-                if record && ui.button(if paused { "Seguir grabando" } else { "Pausar" }).clicked() {
-                    act = Some(Action::TogglePause);
-                }
-                if ui.button(if replay { "Apagar repetición" } else { "Prender repetición" }).clicked() {
-                    act = Some(Action::ToggleReplay);
-                }
-                if replay && ui.add(egui::Button::new(format!("Guardar los últimos {} s", self.p.settings.replay_seconds)).fill(ACCENT.gamma_multiply(0.6))).clicked() {
-                    act = Some(Action::SaveReplay);
-                }
-                if kit.ready() {
-                    ui.add_space(4.);
-                    let (text, a) = match kit.state["mode"].as_str() {
-                        Some("live") | None => ("Activar delay".to_string(), Action::Delay),
-                        _ => (format!("Volver al vivo (delay {:.0} s)", kit.state["delay"].as_f64().unwrap_or(0.)), Action::Live),
-                    };
-                    let busy = kit.state["busy"].as_str().is_some_and(|b| !b.is_empty());
-                    if ui.add_enabled(!busy, egui::Button::new(text)).on_hover_text("Sin cortar la transmisión. Se configura en Ajustes → Delay.").clicked() {
-                        act = Some(a);
+            let width = ui.available_width();
+            let (text, fill) = if self.streaming { ("Cortar transmisión", RED) } else { ("Transmitir", ACCENT) };
+            if ui.add_sized([width, 36.], egui::Button::new(bold(text).color(Color32::WHITE)).fill(fill)).clicked() {
+                act = Some(Action::ToggleStream);
+            }
+            // de a dos si entran; el que queda solo ocupa todo el ancho
+            for row in all.chunks(if width < 340. { 1 } else { 2 }) {
+                ui.horizontal(|ui| {
+                    let each = (width - ui.spacing().item_spacing.x * (row.len() - 1) as f32) / row.len() as f32;
+                    for (text, fill, tip, on, does) in row {
+                        let mut b = egui::Button::new(if fill.is_some() { bold(text).color(Color32::WHITE) } else { RichText::new(text) }).wrap();
+                        if let Some(c) = fill {
+                            b = b.fill(*c);
+                        }
+                        let mut r = ui.add_enabled_ui(*on, |ui| ui.add_sized([each, 30.], b)).inner;
+                        if !tip.is_empty() {
+                            r = r.on_hover_text(*tip);
+                        }
+                        if r.clicked() {
+                            match does {
+                                Some(a) => act = Some(*a),
+                                None => self.open(Dialog::Transition(None)),
+                            }
+                        }
                     }
-                }
-                ui.add_space(4.);
-                let t = format!("{} {} ms", self.p.transition.kind.label(), self.p.transition.ms);
-                if ui.button(t).on_hover_text("Transición entre escenas").clicked() {
-                    self.open(Dialog::Transition(None));
-                }
-            });
+                });
+            }
         });
         if let Some(a) = act {
             self.act(a);
