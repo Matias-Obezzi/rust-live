@@ -170,6 +170,11 @@ impl Layout {
         self.mates(p).iter_mut().for_each(|s| s.front = s.pane == p);
     }
 
+    /// Si se está viendo: no alcanza con que esté prendido, puede estar atrás en su grupo.
+    pub fn in_front(&self, p: Pane, kit: bool) -> bool {
+        (0..3).any(|side| self.visible(side, kit).iter().any(|g| g.0 == p))
+    }
+
     /// Los grupos que se ven: la pestaña de adelante, todas, y cuánto ocupa.
     fn visible(&self, side: usize, kit: bool) -> Vec<(Pane, Vec<Pane>, f32)> {
         let slots = &self.0[side].slots;

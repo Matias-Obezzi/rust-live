@@ -482,13 +482,13 @@ impl App {
                         number(&mut c[1], "Bitrate de audio", &mut s.record.audio_kbps, 64..=320, " kbps");
                     });
                 });
-                card(ui, "Repetición", "Con la repetición prendida, guardás lo que acaba de pasar.", |ui| {
-                    number(ui, "Cuánto guarda", &mut s.replay_seconds, 5..=600, " s");
+                card(ui, "Los últimos segundos", "La app los va recordando y, cuando pasa algo bueno, los guardás en un video. Se prende en Controles.", |ui| {
+                    number(ui, "Cuánto recuerda", &mut s.replay_seconds, 5..=600, " s");
                 });
             }
             "Video" => {
                 if busy {
-                    notice(ui, "Para cambiar esto, primero cortá la transmisión, la grabación y la repetición.");
+                    notice(ui, "Para cambiar esto, primero cortá la transmisión, la grabación y «Recordar los últimos segundos».");
                 }
                 ui.add_enabled_ui(!busy, |ui| {
                     card(ui, "Resolución", "El lienzo es donde armás las escenas. La salida es lo que se transmite y se graba.", |ui| {
@@ -557,13 +557,14 @@ impl App {
             (ToggleStream, "Transmitir / cortar"),
             (ToggleRecord, "Grabar / parar"),
             (TogglePause, "Pausar la grabación"),
-            (ToggleReplay, "Prender / apagar la repetición"),
-            (SaveReplay, "Guardar la repetición"),
+            (ToggleReplay, "Recordar los últimos segundos: prender / apagar"),
+            (SaveReplay, "Guardar los últimos segundos"),
             (Screenshot, "Guardar una captura"),
             (Delay, "Activar el delay"),
             (Live, "Volver al vivo"),
             (ToggleStudio, "Modo estudio"),
             (Transition, "Transición (modo estudio)"),
+            (TogglePreview, "Vista previa siempre en vivo: prender / apagar"),
         ]
         .map(|(a, t)| (a, t.to_string()))
         .into();
@@ -692,13 +693,13 @@ fn help(ctx: &egui::Context) {
             "Elegí la carpeta y el formato. Con mkv, si la PC se apaga de golpe, la grabación se salva.",
             "Marcá las pistas que querés tener separadas para editar.",
             "La calidad va de 12 (la mejor, pesa mucho) a 34. Cerca de 20 anda bien para casi todo.",
-            "Prendé la repetición desde Controles y guardá el momento con su botón o un atajo.",
+            "Para guardar algo que ya pasó, prendé «Recordar los últimos segundos» en Controles: después, un botón o un atajo lo guarda en un video.",
         ],
         "Video" => &[
             "El lienzo es el tamaño de tus escenas. Lo común es 1920 × 1080, o 1080 × 1920 si es vertical.",
             "La salida puede ser más chica para gastar menos subida, por ejemplo 1280 × 720.",
             "A 60 cuadros el juego se ve más fluido; a 30 la imagen se ve más limpia con poco bitrate.",
-            "Mientras transmitís, grabás o tenés la repetición prendida, no se puede cambiar.",
+            "Mientras transmitís, grabás o recordás los últimos segundos, no se puede cambiar.",
         ],
         "Atajos" => &[
             "Tocá el botón de una acción y apretá las teclas juntas, por ejemplo Ctrl + Shift + F9.",

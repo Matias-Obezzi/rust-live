@@ -724,6 +724,8 @@ pub enum Action {
     ToggleItem(Id, Id),
     Transition,
     ToggleStudio,
+    /// Vista previa siempre en vivo, o en pausa al usar otra ventana.
+    TogglePreview,
     ToggleStream,
     ToggleRecord,
     TogglePause,

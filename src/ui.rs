@@ -745,6 +745,7 @@ impl App {
                 self.p.studio = !self.p.studio;
                 self.p.preview = self.p.program;
             }
+            Action::TogglePreview => self.p.settings.pause_preview = !self.p.settings.pause_preview,
             Action::ToggleStream if self.streaming => {
                 (self.streaming, self.retry) = (false, None);
                 self.sh.on_air.store(false, Relaxed);
@@ -793,17 +794,17 @@ impl App {
             }
             Action::SaveReplay => {
                 let Some(ring) = self.sh.outputs.lock().replay.as_ref().map(|r| r.path.clone()) else {
-                    return self.toast("La repetición está apagada.", true);
+                    return self.toast("Primero prendé «Recordar los últimos segundos» en Controles.", true);
                 };
                 let (sh, seconds, dir) = (self.sh.clone(), self.p.settings.replay_seconds, self.p.settings.record.dir.clone());
                 std::thread::spawn(move || {
                     sh.send(match output::save_replay(&ring, seconds, &dir) {
                         Ok(p) => {
-                            let text = format!("Repetición guardada en {}", p.display());
+                            let text = format!("Los últimos segundos quedaron en {}", p.display());
                             sh.outputs.lock().saved = Some(p);
                             Cmd::Info(text)
                         }
-                        Err(e) => Cmd::Error(format!("No se pudo guardar la repetición: {e}")),
+                        Err(e) => Cmd::Error(format!("No se pudieron guardar los últimos segundos: {e}")),
                     })
                 });
             }
@@ -900,7 +901,7 @@ impl App {
     }
 
     fn file_fell(&mut self, i: usize, why: &str, lasted: Duration) {
-        let name = ["La grabación", "La repetición"][i];
+        let name = ["La grabación", "La memoria de los últimos segundos"][i];
         let tries = if lasted > Duration::from_secs(30) { 1 } else { self.again[i].map_or(1, |a| a.1 + 1) };
         if tries > 5 {
             self.again[i] = None;
@@ -1240,14 +1241,19 @@ impl App {
     /// Todo lo que está andando, de lo más a lo menos importante.
     fn chips(&self) -> Vec<Chip> {
         let mut all = vec![];
+        // lo que ya dice el panel Controles no se repite acá
+        let controls = self.tab == Tab::Studio && self.layout.in_front(Pane::Controls, self.p.settings.kit.enabled);
         let mut add = |color, text: String, tip: &str, section| all.push(Chip { color, text, tip: tip.into(), section });
         let o = self.sh.outputs.lock();
         if let Some(st) = &o.stream {
             let x = st.stats.lock().clone();
-            add(RED, format!("Al aire {} · {} kbps", clock(st.time()), x.kbps), "Hace cuánto estás transmitiendo y cuánto se manda", "Consumo");
+            if !controls {
+                add(RED, format!("Al aire {} · {} kbps", clock(st.time()), x.kbps), "Hace cuánto estás transmitiendo y cuánto se manda", "Consumo");
+            }
             if x.skipped > 0 {
                 add(YELLOW, format!("{} cuadros perdidos", x.skipped), "El codificador no llega: bajá la calidad o la resolución.", "Transmisión");
             }
+        } else if controls {
         } else if self.streaming {
             add(YELLOW, "Reconectando…".into(), "Se cortó la transmisión: se reintenta sola", "Plataformas");
         } else {
@@ -1261,7 +1267,9 @@ impl App {
         drop(o);
         let k = self.sh.kit.lock();
         if let Some((n, text)) = k.delay().filter(|_| self.p.settings.kit.enabled) {
-            add([ACCENT, if self.streaming { GREEN } else { DIM }, YELLOW][n - 1], text, "Ver el delay", "Delay");
+            if !controls {
+                add([ACCENT, if self.streaming { GREEN } else { DIM }, YELLOW][n - 1], text, "Ver el delay", "Delay");
+            }
             if let Some(lost) = k.state["red"]["perdida"].as_f64().filter(|_| k.state["sending"] == true) {
                 let c = if lost < 0.1 { GREEN } else if lost < 0.3 { YELLOW } else { RED };
                 let tip = "Lo que la PC tuvo que volver a mandar en los últimos 10 s. Con más de 0,3 % la subida no da abasto y las plataformas se atrasan.";
@@ -1271,7 +1279,7 @@ impl App {
             add(c, "Bot".into(), &tip, "Bot");
         }
         if replay {
-            add(GREEN, "Repetición prendida".into(), "Guardala con el botón de Controles o con un atajo", "Grabación");
+            add(GREEN, format!("Recordando {} s", self.p.settings.replay_seconds), "Guardá los últimos segundos con el botón de Controles o con un atajo", "Grabación");
         }
         all
     }
@@ -2048,9 +2056,9 @@ impl App {
     }
 
     fn controls(&mut self, ui: &mut Ui) {
-        let (record, replay, paused) = {
+        let (record, replay, paused, on_air) = {
             let o = self.sh.outputs.lock();
-            (o.record.is_some(), o.replay.is_some(), o.paused)
+            (o.record.is_some(), o.replay.is_some(), o.paused, o.stream.as_ref().map(|s| clock(s.time())))
         };
         let kit = self.sh.kit.lock().clone();
         // texto, color, ayuda, si se puede tocar y qué hace (nada: elegir la transición)
@@ -2058,13 +2066,14 @@ impl App {
         if record {
             all.push((if paused { "Seguir grabando" } else { "Pausar" }.into(), None, "", true, Some(Action::TogglePause)));
         }
-        all.push((if replay { "Apagar repetición" } else { "Prender repetición" }.into(), None, "Recuerda los últimos segundos, para guardarlos cuando pase algo bueno", true, Some(Action::ToggleReplay)));
+        all.push((if replay { "Dejar de recordar".into() } else { format!("Recordar los últimos {} s", self.p.settings.replay_seconds) }, None, "Para guardar en un video algo que ya pasó, aunque no estés grabando", true, Some(Action::ToggleReplay)));
         if replay {
             all.push((format!("Guardar los últimos {} s", self.p.settings.replay_seconds), Some(ACCENT.gamma_multiply(0.6)), "", true, Some(Action::SaveReplay)));
         }
         if kit.ready() {
             let (text, a) = match kit.state["mode"].as_str() {
                 Some("live") | None => ("Activar delay".to_string(), Action::Delay),
+                Some("filler") => (format!("Cancelar el delay (faltan {:.0} s)", kit.state["filler_left"].as_f64().unwrap_or(0.)), Action::Live),
                 _ => (format!("Volver al vivo (delay {:.0} s)", kit.state["delay"].as_f64().unwrap_or(0.)), Action::Live),
             };
             let busy = kit.state["busy"].as_str().is_some_and(|b| !b.is_empty());
@@ -2075,8 +2084,12 @@ impl App {
         let mut act = None;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             let width = ui.available_width();
-            let (text, fill) = if self.streaming { ("Cortar transmisión", RED) } else { ("Transmitir", ACCENT) };
-            if ui.add_sized([width, 36.], egui::Button::new(bold(text).color(Color32::WHITE)).fill(fill)).clicked() {
+            let (text, fill) = match on_air {
+                Some(t) => (format!("Cortar transmisión · {t}"), RED),
+                None if self.streaming => ("Reconectando… (tocá para cortar)".into(), RED),
+                None => ("Transmitir".into(), ACCENT),
+            };
+            if ui.add_sized([width, 36.], egui::Button::new(bold(&text).color(Color32::WHITE)).fill(fill)).clicked() {
                 act = Some(Action::ToggleStream);
             }
             // de a dos si entran; el que queda solo ocupa todo el ancho

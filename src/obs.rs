@@ -128,7 +128,7 @@ pub fn import(j: &Value, old: &Project, devices: &Devices, busy: bool) -> Res<(P
     if canvas.0 > 1 && canvas.1 > 1 && canvas != (s.width, s.height) {
         let (w, h) = canvas;
         if busy {
-            return Err(format!("OBS usa un lienzo de {w} × {h}: para cambiarlo, primero cortá la transmisión, la grabación y la repetición."));
+            return Err(format!("OBS usa un lienzo de {w} × {h}: para cambiarlo, primero cortá la transmisión, la grabación y «Recordar los últimos segundos»."));
         }
         (s.width, s.height, s.out_width, s.out_height) = (w, h, w & !1, h & !1);
         im.notes.push(format!("El lienzo pasó a {w} × {h}, como en OBS."));

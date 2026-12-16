@@ -103,8 +103,8 @@ pub const TOPICS: &[(&str, &[Card])] = &[
             "Tocá Grabar, en Controles. Anda a la vez que la transmisión, con su propia calidad.",
             "La carpeta, el formato y las pistas se eligen en Ajustes → Grabación.",
         ], "Abrir Grabación", "Grabación"),
-        with("Repetición", &[
-            "Con la repetición prendida, la app recuerda los últimos segundos. Cuando pase algo bueno, guardalos con el botón de Controles.",
+        with("Guardar lo que acaba de pasar", &[
+            "Prendé «Recordar los últimos segundos» en Controles. Cuando pase algo bueno, otro botón los guarda en un video, aunque no estés grabando.",
             "Conviene ponerle un atajo, así no salís del juego.",
         ], "Abrir Atajos", "Atajos"),
     ]),
@@ -114,7 +114,7 @@ pub const TOPICS: &[(&str, &[Card])] = &[
             "Con Paneles, arriba, los mostrás, los ocultás o volvés al orden original.",
         ]),
         with("Stream Deck y celular", &[
-            "Instalá el botón del delay en tu botonera, o abrí el panel desde el celular.",
+            "Instalá los botones de Rust Live en tu botonera: escenas, audio, transmisión, delay y todo lo demás. O abrí el panel desde el celular.",
         ], "Abrir Stream Deck y celular", "Stream Deck y celular"),
         card("Si algo se cae", &[
             "Cada parte se vuelve a abrir sola y retoma la transmisión y la grabación. No hace falta que hagas nada.",
