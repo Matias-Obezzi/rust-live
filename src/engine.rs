@@ -19,6 +19,9 @@ use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::core::Result;
 
+/// Una cámara que no se ve en ninguna escena se apaga después de esto: ocultarla y volver a mostrarla no la reinicia.
+const CAMERA_REST: Duration = Duration::from_secs(30);
+
 enum Imp {
     None,
     Capture(Box<Capture>),
@@ -139,6 +142,22 @@ impl Live {
             Imp::Browser(p, _) => p.reload(),
             _ => (self.imp, self.raw, self.retry) = (Imp::None, None, Instant::now()),
         }
+    }
+
+    /// Toma nota de cómo le fue en este cuadro. Devuelve si se cayó: queda como nueva, y espera antes de abrirse.
+    fn settle(&mut self, name: &str, r: Option<Result<()>>) -> bool {
+        match r {
+            Some(Ok(())) if self.falls > 0 && self.retry.elapsed() > Duration::from_secs(60) => self.falls = 0,
+            Some(Ok(())) => {}
+            Some(Err(e)) => crate::log_once(&format!("{name}: {e}")),
+            None => {
+                let wait = Duration::from_secs(1 << self.falls.min(6));
+                crate::log(&format!("La fuente «{name}» se cayó: se abre de nuevo en {} s.", wait.as_secs()));
+                *self = Live { falls: self.falls + 1, visible: self.visible, retry: Instant::now() + wait, ..Live::new(self.kind.clone()) };
+                return true;
+            }
+        }
+        false
     }
 
     fn tick(&mut self, gpu: &Gpu, painter: &Painter, id: Id, sh: &Shared) -> Result<()> {
@@ -342,6 +361,9 @@ pub struct Engine {
     pub gpu: Gpu,
     painter: Painter,
     live: HashMap<Id, Live>,
+    /// Cada cámara una sola vez, aunque la usen varias fuentes, y cuándo se vio por última vez en alguna escena.
+    /// shortcut: solo se comparte si coinciden también la resolución y los cuadros; si hace falta, comparar solo el dispositivo.
+    cameras: Vec<(Live, Instant)>,
     scenes: HashMap<Id, Canvas>,
     frame: u64,
     current: Id,
@@ -357,6 +379,7 @@ impl Engine {
             gpu: Gpu::new()?,
             painter: Painter::default(),
             live: HashMap::new(),
+            cameras: vec![],
             scenes: HashMap::new(),
             frame: 0,
             current: 0,
@@ -395,10 +418,14 @@ impl Engine {
         if let Some(c) = &self.change {
             used.extend(p.visible_sources(c.from));
         }
+        self.cameras(sh, p);
         for s in p.sources.iter().filter(|s| s.kind.has_video() && !matches!(s.kind, Kind::Scene { .. })) {
             let l = self.live.entry(s.id).or_insert_with(|| Live::new(s.kind.clone()));
+            let is_camera = matches!(s.kind, Kind::Camera { .. });
+            let camera = self.cameras.iter_mut().map(|c| &mut c.0).find(|c| is_camera && c.kind == s.kind);
+            let shared = camera.as_ref().and_then(|c| c.raw.clone());
             if restart.contains(&s.id) {
-                l.restart();
+                camera.unwrap_or(&mut *l).restart();
             }
             let visible = used[..on_air].contains(&s.id);
             if visible && !l.visible {
@@ -408,19 +435,11 @@ impl Engine {
             l.used = used.contains(&s.id);
             // cada fuente por separado: si una falla, las demás se siguen viendo
             let r = safe::catch(|| {
-                l.tick(&self.gpu, &self.painter, s.id, sh)?;
+                if is_camera { l.raw = shared } else { l.tick(&self.gpu, &self.painter, s.id, sh)? }
                 if l.used { l.filter(&self.gpu, s, dt, p.settings.fps) } else { Ok(()) }
             });
-            match r {
-                Some(Ok(())) if l.falls > 0 && l.retry.elapsed() > Duration::from_secs(60) => l.falls = 0,
-                Some(Ok(())) => {}
-                Some(Err(e)) => crate::log_once(&format!("{}: {e}", s.name)),
-                None => {
-                    let wait = Duration::from_secs(1 << l.falls.min(6));
-                    crate::log(&format!("La fuente «{}» se cayó: se abre de nuevo en {} s.", s.name, wait.as_secs()));
-                    *l = Live { falls: l.falls + 1, visible, retry: Instant::now() + wait, ..Live::new(s.kind.clone()) };
-                    sh.feeds.lock().remove(&s.id);
-                }
+            if l.settle(&s.name, r) {
+                sh.feeds.lock().remove(&s.id);
             }
         }
 
@@ -437,6 +456,25 @@ impl Engine {
             }
         }
         Ok((program, preview))
+    }
+
+    /// Abre las cámaras visibles en alguna escena, aunque no esté al aire: tardan, y el cambio de escena las espera listas.
+    fn cameras(&mut self, sh: &Shared, p: &Project) {
+        let shown: Vec<Id> = p.scenes.iter().flat_map(|s| p.visible_sources(s.id)).collect();
+        for s in p.sources.iter().filter(|s| matches!(s.kind, Kind::Camera { .. }) && shown.contains(&s.id)) {
+            match self.cameras.iter_mut().find(|(l, _)| l.kind == s.kind) {
+                Some((_, seen)) => *seen = Instant::now(),
+                None => self.cameras.push((Live::new(s.kind.clone()), Instant::now())),
+            }
+        }
+        // si le cambiaron la resolución, la anterior se cierra ya: ocupa el dispositivo
+        self.cameras.retain(|(l, seen)| seen.elapsed() < CAMERA_REST && p.sources.iter().any(|s| s.kind == l.kind));
+        for (l, _) in &mut self.cameras {
+            let Kind::Camera { device, .. } = l.kind.clone() else { continue };
+            // el 0 no es de ninguna fuente: las cámaras no traen audio
+            let r = safe::catch(|| l.tick(&self.gpu, &self.painter, 0, sh));
+            l.settle(&device, r);
+        }
     }
 
     fn scene(&mut self, p: &Project, id: Id, dt: f32) -> Result<Tex> {
@@ -749,6 +787,60 @@ mod tests {
         p.scenes[0].items.insert(0, Item { id: 6, source: 20, x: 100., y: 0., sx: 0.25, sy: 0.25, ..Default::default() });
         let (t, _) = e.render(&sh, &p, 0.016).unwrap();
         assert_eq!(pixel(&e, &t, 110, 10), [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn camera_colors_are_right() {
+        let g = Gpu::new().unwrap();
+        // blanco, negro, rojo y verde en BT.601 limitado, de a dos puntos
+        let px = [235, 128, 235, 128, 16, 128, 16, 128, 81, 90, 81, 240, 145, 54, 145, 34];
+        let src = g.texture(1, 4, RGBA, Some((&px, 4))).unwrap();
+        let out = g.texture(2, 4, RGBA, None).unwrap();
+        g.draw(&out, "ps_yuyv", &[Some(src.srv.clone())], &[], &FULL, None);
+        let got = g.download(&out).unwrap();
+        for (row, want) in [[255, 255, 255], [0, 0, 0], [255, 0, 0], [0, 255, 0]].into_iter().enumerate() {
+            for p in got[row * 8..][..8].chunks_exact(4) {
+                assert!(p.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 2), "{p:?}, esperaba {want:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_camera_opens_once_and_rests_when_hidden() {
+        let (sh, _rx) = Shared::new(project());
+        let (mut e, mut p) = (Engine::new().unwrap(), project());
+        // sin dispositivo no abre nada: la imagen se la pone la prueba
+        let cam = |fps| Kind::Camera { device: String::new(), width: 0, height: 0, fps, deinterlace: false };
+        p.sources.extend([Source::new(20, "una", cam(0)), Source::new(21, "otra", cam(0))]);
+        p.scenes[0].items = vec![Item { id: 5, source: 20, visible: false, ..Default::default() }];
+        p.scenes[1].items = vec![Item { id: 6, source: 21, visible: false, ..Default::default() }];
+        e.render(&sh, &p, 0.016).unwrap();
+        assert!(e.cameras.is_empty(), "nadie la ve");
+
+        (p.scenes[0].items[0].visible, p.scenes[1].items[0].visible) = (true, true);
+        e.render(&sh, &p, 0.016).unwrap();
+        assert_eq!(e.cameras.len(), 1);
+        let red = e.gpu.texture(160, 90, RGBA, None).unwrap();
+        e.gpu.clear(&red, [1., 0., 0., 1.]);
+        e.cameras[0].0.raw = Some(red);
+        for program in [1, 2] {
+            (p.program, e.current) = (program, program);
+            let (t, _) = e.render(&sh, &p, 0.016).unwrap();
+            assert_eq!(pixel(&e, &t, 80, 45), [255, 0, 0, 255], "escena {program}");
+        }
+
+        (p.scenes[0].items[0].visible, p.scenes[1].items[0].visible) = (false, false);
+        e.render(&sh, &p, 0.016).unwrap();
+        assert_eq!(e.cameras.len(), 1, "recién oculta sigue lista");
+        e.cameras[0].1 = Instant::now().checked_sub(CAMERA_REST).unwrap();
+        e.render(&sh, &p, 0.016).unwrap();
+        assert!(e.cameras.is_empty());
+
+        p.scenes[0].items[0].visible = true;
+        e.render(&sh, &p, 0.016).unwrap();
+        p.sources.iter_mut().filter(|s| s.id >= 20).for_each(|s| s.kind = cam(30));
+        e.render(&sh, &p, 0.016).unwrap();
+        assert!(e.cameras.len() == 1 && e.cameras[0].0.kind == cam(30), "la de antes suelta el dispositivo");
     }
 
     #[test]

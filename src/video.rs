@@ -136,7 +136,13 @@ impl Video {
                 vf += &format!("setpts=PTS/{speed},");
             }
             // NV12 necesita lados pares, y siempre BT.709 limitado, así el sombreador es uno solo
-            vf += if info.alpha { "format=bgra" } else { "scale=trunc(iw/2)*2:trunc(ih/2)*2:out_color_matrix=bt709:out_range=tv,format=nv12" };
+            // las cámaras van en YUYV, casi siempre como llegan: pasarlas a NV12 acá gasta cinco veces más procesador
+            vf += if !paced {
+                "scale=trunc(iw/2)*2:ih:out_color_matrix=bt601:out_range=tv,format=yuyv422"
+            } else if info.alpha {
+                "format=bgra"
+            } else { "scale=trunc(iw/2)*2:trunc(ih/2)*2:out_color_matrix=bt709:out_range=tv,format=nv12"
+            };
             c.args(["-map", "0:v:0", "-vf", &vf]);
             // con cuadros parejos, el número de cada uno dice su instante
             c.args(if paced { &["-fps_mode", "cfr", "-fpsmax", "120"][..] } else { &["-fps_mode", "passthrough"] });
@@ -207,7 +213,7 @@ impl Video {
                     (_, Some(o)) => Box::new(o),
                     _ => return d.store(true, Relaxed),
                 };
-                let bytes = (w * h) as usize * if alpha { 8 } else { 3 } / 2;
+                let bytes = (w * h) as usize * if alpha { 8 } else if paced { 3 } else { 4 } / 2;
                 let room = if paced { (200_000_000 / bytes).clamp(4, 30) } else { 3 };
                 for n in 0.. {
                     let mut px = vec![0u8; bytes];
@@ -267,7 +273,10 @@ impl Video {
         let (Some(f), Some((w, h))) = (frame, size) else { return Ok(false) };
         if self.tex.is_none() {
             self.tex = Some(gpu.texture(w, h, RGBA, None)?);
-            self.planes = Some(if self.alpha {
+            self.planes = Some(if !self.paced {
+                let t = gpu.texture(w / 2, h, RGBA, None)?;
+                (t.clone(), t)
+            } else if self.alpha {
                 let t = gpu.texture(w, h, BGRA, None)?;
                 (t.clone(), t)
             } else {
@@ -275,7 +284,10 @@ impl Video {
             });
         }
         let (tex, (a, b)) = (self.tex.as_ref().unwrap(), self.planes.as_ref().unwrap());
-        if self.alpha {
+        if !self.paced {
+            gpu.upload(a, &f, w * 2);
+            gpu.draw(tex, "ps_yuyv", &[Some(a.srv.clone())], &[], &crate::gpu::FULL, None);
+        } else if self.alpha {
             gpu.upload(a, &f, w * 4);
             gpu.draw(tex, "ps_premul", &[Some(a.srv.clone())], &[], &crate::gpu::FULL, None);
         } else {

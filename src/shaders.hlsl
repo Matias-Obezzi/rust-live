@@ -91,6 +91,18 @@ float4 ps_nv12(V i) : SV_Target {
         : float3(y + 1.5748 * c.y, y - 0.187324 * c.x - 0.468124 * c.y, y + 1.8556 * c.x);
     return float4(saturate(rgb), 1);
 }
+// de una cámara: cada punto de la textura trae dos de la imagen (Y0 U Y1 V), en BT.601 limitado
+float4 ps_yuyv(V i) : SV_Target {
+    uint w, h;
+    t0.GetDimensions(w, h);
+    uint2 p = uint2(i.uv * float2(w * 2, h));
+    float4 a = t0.Load(int3(p.x / 2, p.y, 0));
+    bool odd = p.x & 1;
+    float2 c = odd ? (a.ga + t0.Load(int3(min(p.x / 2 + 1, w - 1), p.y, 0)).ga) / 2 : a.ga;
+    float y = ((odd ? a.b : a.r) - 16.0 / 255) * 255 / 219;
+    c = (c - 128.0 / 255) * 255 / 224;
+    return float4(saturate(float3(y + 1.402 * c.y, y - 0.344136 * c.x - 0.714136 * c.y, y + 1.772 * c.x)), 1);
+}
 float4 ps_premul(V i) : SV_Target { float4 c = t0.Sample(lin, i.uv); return float4(c.rgb * c.a, c.a); }
 float4 ps_y(V i) : SV_Target { return (16 + 219 * dot(t0.Sample(lin, i.uv).rgb, LUMA)) / 255; }
 float4 ps_uv(V i) : SV_Target {

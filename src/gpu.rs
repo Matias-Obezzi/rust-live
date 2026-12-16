@@ -15,7 +15,7 @@ pub const HDR: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
 
 const SHADERS: &str = include_str!("shaders.hlsl");
 const PIXEL: &[&str] = &[
-    "ps_copy", "ps_opaque", "ps_border", "ps_solid", "ps_wrap", "ps_scale", "ps_nv12", "ps_premul", "ps_y", "ps_uv", "ps_color", "ps_lut", "ps_mask", "ps_chroma",
+    "ps_copy", "ps_opaque", "ps_border", "ps_solid", "ps_wrap", "ps_scale", "ps_nv12", "ps_yuyv", "ps_premul", "ps_y", "ps_uv", "ps_color", "ps_lut", "ps_mask", "ps_chroma",
     "ps_colorkey", "ps_lumakey", "ps_sharpen", "ps_blur", "ps_tonemap", "ps_fade", "ps_swipe", "ps_slide", "ps_fadecolor", "ps_wipe", "ps_stinger",
 ];
 
