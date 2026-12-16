@@ -1,8 +1,8 @@
 // Delay: lo que ve la audiencia y lo que manda OBS, activar y sacar el delay, cómo está cada plataforma (su bitrate
-// y la prioridad se cambian en Configuración) y qué se muestra mientras se junta el delay.
+// y la prioridad se cambian en Configuración; acá solo desde el celular) y qué se muestra mientras se junta el delay.
 import { EyeIcon, EyeOffIcon, GaugeIcon, RadioIcon, SettingsIcon, TimerIcon, VideoOffIcon } from 'lucide-react'
 import * as React from 'react'
-import { BarraGuardar, Encabezado, Seccion } from '@/components/pagina'
+import { Encabezado, Seccion, useGuardarSolo } from '@/components/pagina'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -12,7 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { toast } from '@/components/ui/toast'
-import { cargarScript, post } from '@/lib/api'
+import { cargarScript, esLocal, post } from '@/lib/api'
 import { type Destino, type Estado, useEstado } from '@/lib/estado'
 import { hace, mbps, numero } from '@/lib/formato'
 import { Enlace } from '@/lib/router'
@@ -202,7 +202,7 @@ function Relleno({ s, refrescar }: { s: Estado; refrescar: () => void }) {
   const subida = React.useRef<HTMLInputElement>(null)
   const preparando = s.busy.startsWith('Preparando')
 
-  // lo guardado manda mientras no estés cambiando algo (como el panel de antes)
+  // lo guardado manda hasta que cambies algo acá
   React.useEffect(() => {
     if (tocado || preparando) return
     setModo(s.filler.mode as Modo)
@@ -239,7 +239,7 @@ function Relleno({ s, refrescar }: { s: Estado; refrescar: () => void }) {
       : video
         ? `El video dura ${fmt(f!.duration!)} × ${vueltas || 0} = delay de ${fmt(f!.duration! * (vueltas || 0))}`
         : modo === 'rewind'
-          ? `Delay de ${fmt(segs || 0)}: se repiten esos segundos al activarlo`
+          ? `Delay de ${fmt(segs || 0)}: al activarlo, se vuelve atrás eso`
           : `Delay de ${fmt(segs || 0)}`
 
   const subir = async (file: File) => {
@@ -255,39 +255,39 @@ function Relleno({ s, refrescar }: { s: Estado; refrescar: () => void }) {
     refrescar()
     setArchivo(j.name)
     if (subida.current) subida.current.value = ''
-    setMsg({ texto: `${j.name} subido. Tocá Guardar para usarlo.` })
+    setMsg({ texto: `${j.name} subido.` })
   }
-  const guardar = async () => {
+  // lo último que se guardó. `tocado` no vuelve atrás: si no, mientras se prepara volvería lo de antes a la pantalla
+  const [enviado, setEnviado] = React.useState('')
+  const guardar = async (datos: string) => {
     try {
-      await post('/api/settings', {
-        mode: modo,
-        file: archivo,
-        loops: vueltas,
-        seconds: segs,
-        text: texto,
-      })
-      setTocado(false)
+      await post('/api/settings', JSON.parse(datos))
+      setEnviado(datos)
       setMsg({ texto: 'Preparando el video de delay...' })
       refrescar()
     } catch (e) {
       setMsg({ texto: (e as Error).message, error: true })
     }
   }
+  const datos = JSON.stringify({ mode: modo, file: archivo, loops: vueltas, seconds: segs, text: texto })
+  // lo que está a medio elegir no se manda; y de a uno: el núcleo prepara un video por vez
+  const completo = modo === 'file' ? !!f && (video ? !!vueltas : !!segs) : !!segs && (modo !== 'text' || !!texto.trim())
+  useGuardarSolo(tocado && completo && !preparando && datos !== enviado ? datos : null, guardar, 1500)
 
   return (
     <>
-    <Seccion titulo="Qué se muestra mientras se activa el delay" descripcion="Se aplica la próxima vez que actives el delay.">
+    <Seccion titulo="Qué se muestra mientras se activa el delay" descripcion="Cuando activás el delay hay que juntar unos segundos: esto es lo que ve tu audiencia mientras tanto.">
       <div className="space-y-4">
         <SegmentedControl value={modo} onValueChange={cambiar((v: string) => setModo(v as Modo))} aria-label="Tipo" className="max-w-full">
           <SegmentedControlItem value="file">Video o imagen</SegmentedControlItem>
           <SegmentedControlItem value="text">Texto</SegmentedControlItem>
-          <SegmentedControlItem value="rewind">Repetir al instante</SegmentedControlItem>
+          <SegmentedControlItem value="rewind">Volver atrás</SegmentedControlItem>
         </SegmentedControl>
 
         {modo === 'rewind' && (
           <p className="text-sm text-muted-foreground">
-            Al activar el delay, tu audiencia vuelve a ver los últimos segundos y queda en diferido al instante, sin video de relleno. La app guarda
-            esos segundos en memoria (~60 MB por minuto a 8000 kbps).
+            Sin video de espera: tu audiencia vuelve a ver los últimos segundos y de ahí sigue con delay. No guarda ningún archivo: para quedarte con
+            un momento está «Recordar los últimos segundos», en Controles. Usa ~60 MB de memoria por minuto a 8000 kbps.
           </p>
         )}
         {modo === 'file' && (
@@ -339,9 +339,11 @@ function Relleno({ s, refrescar }: { s: Estado; refrescar: () => void }) {
           </div>
         )}
         <p className="text-sm">{estimado}</p>
+        <p role="status" className={cn('text-sm', msg?.error ? 'text-destructive' : 'text-muted-foreground')}>
+          {msg?.texto ?? 'Los cambios se guardan solos.'}
+        </p>
       </div>
     </Seccion>
-    <BarraGuardar guardar={guardar} msg={msg ?? { texto: 'Guarda qué se muestra mientras se activa el delay.' }} />
     </>
   )
 }
@@ -400,12 +402,12 @@ export default function Delay() {
                 <Enlace href="/config" className="underline">
                   Ajustes → Plataformas
                 </Enlace>
-                , en la pestaña de cada plataforma (Twitch, Kick, YouTube, Facebook, TikTok, Instagram, X u otras). Abajo, en <b>Plataformas</b>, se
-                ve cómo está cada una.
+                , en la pestaña de cada plataforma (Twitch, Kick, YouTube, Facebook, TikTok, Instagram, X u otras). Ahí también se prende o se
+                pausa cada una.
               </li>
               <li>
                 Cuando quieras delay, tocá <b>Activar delay</b> (o <code>Ctrl+Shift+F9</code>): mientras junta los
-                segundos, sale el video o el texto que elijas abajo. <b>Volver a vivo</b> (<code>Ctrl+Shift+F10</code>) lo saca.
+                segundos, sale el video o el texto que elijas abajo (o vuelve atrás). <b>Volver a vivo</b> (<code>Ctrl+Shift+F10</code>) lo saca.
               </li>
               <li>
                 Si tu subida no da para todas las plataformas al mismo bitrate, en{' '}
@@ -424,7 +426,7 @@ export default function Delay() {
       />
 
       <div className="space-y-4">
-        <div className="grid items-start gap-4 *:min-w-0 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+        <div className={cn('grid items-start gap-4 *:min-w-0', !esLocal && 'lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]')}>
           <Seccion titulo="Vista previa" descripcion="Lo que ve tu audiencia y lo que manda el estudio.">
             <div className="grid gap-4">
             {preview && (
@@ -467,27 +469,30 @@ export default function Delay() {
             </div>
           </Seccion>
 
-          <Seccion titulo="Plataformas" descripcion="El interruptor pausa una sin cortar las demás.">
-            {s && (
-              <div className="space-y-4">
-                {s.destinations.length ? (
-                  <ul className="divide-y">
-                    {s.destinations.map((d) => (
-                      <FilaDestino key={d.id} d={d} principal={d.id === s.prioridad?.principal} refrescar={refrescar} />
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="text-sm text-muted-foreground">
-                    Todavía no hay ninguna. Poné tu clave de transmisión en{' '}
-                    <Enlace href="/config" className="underline">
-                      Ajustes → Plataformas
-                    </Enlace>
-                    , en la pestaña de cada plataforma.
-                  </p>
-                )}
-              </div>
-            )}
-          </Seccion>
+          {/* en la PC se manejan en el panel Plataformas y en Ajustes; desde el celular, Ajustes no se abre y este es el único lugar */}
+          {!esLocal && (
+            <Seccion titulo="Plataformas" descripcion="El interruptor pausa una sin cortar las demás.">
+              {s && (
+                <div className="space-y-4">
+                  {s.destinations.length ? (
+                    <ul className="divide-y">
+                      {s.destinations.map((d) => (
+                        <FilaDestino key={d.id} d={d} principal={d.id === s.prioridad?.principal} refrescar={refrescar} />
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-sm text-muted-foreground">
+                      Todavía no hay ninguna. Poné tu clave de transmisión en{' '}
+                      <Enlace href="/config" className="underline">
+                        Ajustes → Plataformas
+                      </Enlace>
+                      , en la pestaña de cada plataforma.
+                    </p>
+                  )}
+                </div>
+              )}
+            </Seccion>
+          )}
         </div>
         {s && <Relleno s={s} refrescar={refrescar} />}
       </div>

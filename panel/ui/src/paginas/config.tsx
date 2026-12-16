@@ -3,7 +3,7 @@
 import { ChevronRightIcon } from 'lucide-react'
 import * as React from 'react'
 import { Celular } from '@/components/celular'
-import { BarraGuardar, Columnas, Encabezado, Seccion } from '@/components/pagina'
+import { Columnas, Encabezado, Seccion } from '@/components/pagina'
 import { Confirmer, confirm } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -15,6 +15,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { toast } from '@/components/ui/toast'
 import { abrirAfuera, cargarScript, esLocal, get, post, ventana } from '@/lib/api'
 import { type Destino, useEstado } from '@/lib/estado'
+import { hace, numero } from '@/lib/formato'
 import { cn } from '@/lib/utils'
 import { Prioridades } from './prioridades'
 
@@ -121,7 +122,7 @@ function SeccionBotonera() {
           ? 'No encontré Stream Deck ni StreamDock en esta PC.'
           : 'Listo: ' +
             d.map((a) => `${a.nombre} ${a.reiniciada ? '(lo reinicié)' : '(abrilo para que lo cargue)'}`).join(', ') +
-            '. Buscá la categoría Rust Live y arrastrá Delay on/off a una tecla.',
+            '. Buscá la categoría Rust Live y arrastrá los botones que quieras.',
       })
     } catch (err) {
       setMsg({ texto: (err as Error).message, error: true })
@@ -137,7 +138,7 @@ function SeccionBotonera() {
     <Punto tono={!lista.length ? 'err' : todas ? 'on' : 'medio'}>
       {!lista.length
         ? 'No encontré Stream Deck ni StreamDock'
-        : lista.map((a) => `${a.nombre}: ${a.instalado ? 'con el botón' : 'sin el botón'}`).join(' · ')}
+        : lista.map((a) => `${a.nombre}: ${a.instalado ? 'instalada' : 'sin instalar'}`).join(' · ')}
     </Punto>
   )
 
@@ -145,18 +146,25 @@ function SeccionBotonera() {
     <Seccion titulo="Botonera" acciones={estado}>
       <div className="grid gap-3">
         <p className={hint}>
-          Un botón para tu Stream Deck (Elgato) o StreamDock (Mirabox) que activa o saca el delay y muestra en la tecla cómo está: rojo sin delay,
-          verde con los segundos de delay.
+          Botones para tu Stream Deck (Elgato) o StreamDock (Mirabox) que manejan todo Rust Live y muestran en la tecla cómo está cada cosa.
         </p>
         <div>
           <Button disabled={!lista?.length || ocupado} onClick={instalar}>
-            {todas ? 'Volver a instalar el botón' : 'Instalar el botón'}
+            {todas ? 'Actualizar los botones' : 'Instalar los botones'}
           </Button>
         </div>
         <p className={hint}>
           Se instala en las que encuentre en esta PC y se reinicia su programa para que lo cargue. Después, en la botonera, buscá la categoría{' '}
-          <b className="text-foreground">Rust Live</b> y arrastrá <b className="text-foreground">Delay on/off</b> a una tecla.
+          <b className="text-foreground">Rust Live</b> y arrastrá los que quieras. Si actualizaste Rust Live, tocá el botón de arriba para tener los
+          nuevos.
         </p>
+        <ul className={cn(hint, 'grid list-disc gap-x-8 gap-y-1 pl-5 sm:grid-cols-2 [&_b]:text-foreground')}>
+          <li><b>En vivo</b>: transmitir, delay, plataformas, título y categoría</li>
+          <li><b>Grabar</b>: grabar, pausar, captura, guardar los últimos segundos</li>
+          <li><b>Escenas</b>: ir a una escena, mostrar u ocultar, modo estudio, pasar al aire</li>
+          <li><b>Audio</b>: silenciar, subir o bajar el volumen de una fuente</li>
+          <li><b>Lo demás</b>: reiniciar una fuente o el bot, vista previa, deshacer, rehacer</li>
+        </ul>
         <Estado msg={msg} />
       </div>
     </Seccion>
@@ -188,7 +196,7 @@ function Cuentas({ plataforma, datos, conectar }: { plataforma: string; datos?: 
                           ? `Conectada${c.como ? ' como ' + c.como : ''}, ${para}`
                           : app
                             ? `Sin conectar, ${para}`
-                            : 'Guardá el Client ID de arriba para conectarla'}
+                            : 'Primero pegá el Client ID de tu app'}
                     </div>
                     {esperando && c.codigo && (
                       <div className="text-sm">
@@ -226,6 +234,9 @@ function FilaDestino({ d, refrescar }: { d: Destino; refrescar: () => void }) {
       : d.state === 'error'
         ? ['err', 'Error: ' + d.error]
         : ['', 'Lista: transmite cuando el estudio mande']
+
+  const salto = !!d.ultimo_descarte && Date.now() / 1000 - d.ultimo_descarte < 120
+  const atrasada = d.state === 'live' && (salto || (d.atraso ?? 0) >= 2)
 
   const fallo = (e: Error) => toast.error(e.message)
 
@@ -287,6 +298,12 @@ function FilaDestino({ d, refrescar }: { d: Destino; refrescar: () => void }) {
           </Button>
         </div>
       </div>
+      {atrasada && (
+        <p className={cn('rounded-md px-2 py-1.5 text-xs', salto ? 'bg-destructive/10 text-destructive' : 'bg-aviso/10 text-aviso')}>
+          {salto ? `Saltó ${hace(d.ultimo_descarte!)}` : `${numero(d.atraso ?? 0, 1)} s atrasada`}: la subida no da abasto. Bajale el bitrate a esta
+          plataforma o al estudio.
+        </p>
+      )}
       {abierto && (
         <div className="grid gap-2 rounded-lg border p-3">
           <div className="grid gap-3 sm:grid-cols-2">
@@ -413,7 +430,7 @@ const AYUDA: Record<string, React.ReactNode> = {
       <ol className="list-decimal space-y-1 pl-5 [&_code]:text-foreground">
         <li>Cada plataforma tiene su pestaña. Usá solo las que te sirvan y dejá las otras vacías.</li>
         <li>
-          En Twitch y en Kick: creá una app (la pestaña dice cómo, son gratis), pegá sus claves y tocá <b>Guardar</b>. Después conectá las cuentas con
+          En Twitch y en Kick: creá una app (la pestaña dice cómo, son gratis) y pegá sus claves: se guardan solas. Después conectá las cuentas con
           los botones: tu canal y el nombre del bot salen de la cuenta con la que entrás en cada una.
         </li>
         <li>
@@ -457,11 +474,15 @@ const AYUDA: Record<string, React.ReactNode> = {
   botonera: (
     <ol className="list-decimal space-y-1 pl-5">
       <li>
-        Funciona con Stream Deck (Elgato) y StreamDock (Mirabox). Tocá <b>Instalar el botón</b> con el programa de la botonera instalado.
+        Funciona con Stream Deck (Elgato) y StreamDock (Mirabox). Tocá <b>Instalar los botones</b> con el programa de la botonera instalado.
       </li>
       <li>
-        En la botonera, buscá la categoría <b>Rust Live</b> y arrastrá <b>Delay on/off</b> a una tecla: rojo sin delay, verde con los segundos de
-        delay.
+        En la botonera, buscá la categoría <b>Rust Live</b> y arrastrá un botón a una tecla. En los de escena, fuente, volumen, plataforma y título,
+        elegí abajo cuál maneja.
+      </li>
+      <li>
+        El color dice cómo está: <b>rojo</b>, al aire, grabando o silenciado; <b>verde</b>, prendido; <b>gris</b>, apagado. El de delay es rojo sin
+        delay y verde con los segundos.
       </li>
     </ol>
   ),
@@ -488,7 +509,6 @@ export default function Pagina() {
   const [secreto, setSecreto] = React.useState('')
   const [secretoGuardado, setSecretoGuardado] = React.useState(false)
   const [msg, setMsg] = React.useState<Msg>({ texto: '' })
-  const [guardando, setGuardando] = React.useState(false)
 
   const avisar = (texto: string, error = false) => setMsg({ texto, error })
 
@@ -537,8 +557,24 @@ export default function Pagina() {
     leer()
   }
 
+  // al salir de un campo, si cambió: a medio pegar no sirve, y cada guardado reinicia el bot
   async function guardar() {
-    setGuardando(true)
+    if (!datos || (!secreto && CAMPOS.every((c) => (campos[c] ?? '').trim() === (datos.config[c] || '')))) return
+    // con otra app, las cuentas conectadas dejan de servir y se borran: que no pase por tocar una letra sin querer
+    const pierde = Object.entries(CUENTAS).some(([tipo, [p]]) => {
+      const c = p === 'twitch' ? 'client_id' : 'kick_client_id'
+      return datos.cuentas[tipo]?.conectada && (campos[c] ?? '').trim() !== (datos.config[c] || '')
+    })
+    if (
+      pierde &&
+      !(await confirm({
+        title: '¿Cambiar el Client ID?',
+        description: 'Las cuentas conectadas con la app de antes se desconectan y hay que conectarlas de nuevo.',
+        confirmText: 'Cambiar',
+        variant: 'destructive',
+      }))
+    )
+      return setCampos(Object.fromEntries(CAMPOS.map((c) => [c, datos.config[c] || ''])))
     avisar('Guardando…')
     try {
       await post('/api/config/guardar', {
@@ -546,20 +582,24 @@ export default function Pagina() {
         kick_client_secret: secreto,
       })
     } catch (e) {
-      setGuardando(false)
       return avisar((e as Error).message, true)
     }
-    setGuardando(false)
     setSecreto('')
     avisar('Guardado. El bot se reinicia solo; el stream no se toca.')
     leer(true)
   }
+  const alSalir = {
+    onBlur: guardar,
+    onKeyDown: (e: React.KeyboardEvent<HTMLInputElement>) => e.key === 'Enter' && e.currentTarget.blur(),
+  }
+  const guardado = <Estado msg={msg.texto ? msg : { texto: 'Se guarda solo al salir del campo.' }} />
 
   const campo = (c: string) => ({
     id: c,
     autoComplete: 'off',
     spellCheck: false,
     value: campos[c] ?? '',
+    ...alSalir,
     onChange: (e: React.ChangeEvent<HTMLInputElement>) => setCampos((v) => ({ ...v, [c]: e.target.value })),
   })
 
@@ -619,6 +659,7 @@ export default function Pagina() {
                     <Campo id="client_id" label="Client ID de tu app">
                       <Input {...campo('client_id')} />
                     </Campo>
+                    {guardado}
                     <Pasos titulo="Cómo crear la app de Twitch">
                       <li>
                         Entrá a{' '}
@@ -658,10 +699,12 @@ export default function Pagina() {
                             autoComplete="off"
                             placeholder={secretoGuardado ? 'Guardada. Pegá otra para cambiarla' : ''}
                             value={secreto}
+                            {...alSalir}
                             onChange={(e) => setSecreto(e.target.value)}
                           />
                         </Campo>
                       </div>
+                      {guardado}
                     </div>
                     <Pasos titulo="Cómo crear la app de Kick">
                       <li>
@@ -702,11 +745,6 @@ export default function Pagina() {
                 </TabsContent>
               ))}
             </Tabs>
-          )}
-
-          {/* en las demás pestañas no hay nada que guardar: la clave se agrega con su botón */}
-          {listo === true && (tab === 'twitch' || tab === 'kick') && (
-            <BarraGuardar guardar={guardar} guardando={guardando} msg={msg.texto ? msg : { texto: 'Guarda los datos de tu app. La clave de transmisión se guarda con su propio botón.' }} />
           )}
         </TabsContent>
       </Tabs>

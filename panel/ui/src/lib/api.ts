@@ -32,6 +32,7 @@ export function get<T>(ruta: string, init?: RequestInit): Promise<T> {
 export function post<T = unknown>(ruta: string, cuerpo?: unknown): Promise<T> {
   return fetch(ruta, {
     method: 'POST',
+    keepalive: true, // que llegue aunque justo se cierre la página
     headers: { 'X-Panel': '1', 'Content-Type': 'application/json' },
     body: cuerpo === undefined ? undefined : JSON.stringify(cuerpo),
   }).then((r) => leer<T>(r))

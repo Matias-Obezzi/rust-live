@@ -105,10 +105,13 @@ export default function Pagina() {
   const [excepciones, setExcepciones] = React.useState('')
   const [sucio, setSucio] = React.useState(false)
   const [cargado, setCargado] = React.useState(false)
-  const [msg, setMsg] = React.useState({ texto: 'Al guardar, el bot se reinicia en un par de segundos. El stream no se toca.', error: false })
+  const [msg, setMsg] = React.useState({ texto: '', error: false })
   const [guardando, setGuardando] = React.useState(false)
   const say = (texto: string, error = false) => setMsg({ texto, error })
-  const marcar = () => setSucio(true)
+  const marcar = () => {
+    setSucio(true)
+    say('Hay cambios sin guardar. Al guardar, el bot se reinicia en un par de segundos; el stream no se toca.')
+  }
 
   React.useEffect(() => {
     if (!info) return
@@ -365,7 +368,8 @@ export default function Pagina() {
         </Seccion>
       </Columnas>
 
-      <BarraGuardar guardar={guardar} guardando={guardando} disabled={!sucio} msg={msg} />
+      {/* acá no se guarda solo: una frase a medio escribir banearía gente, y cada guardado reinicia el bot */}
+      {(sucio || msg.texto) && <BarraGuardar guardar={guardar} guardando={guardando} disabled={!sucio} msg={msg} />}
       {info?.bot.aviso && <p className="text-sm text-muted-foreground">Último aviso del bot: {info.bot.aviso}</p>}
     </div>
   )

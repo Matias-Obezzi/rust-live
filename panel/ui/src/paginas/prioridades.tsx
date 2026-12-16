@@ -2,7 +2,7 @@
 // subida que dice cuánto usar.
 import { GaugeIcon } from 'lucide-react'
 import * as React from 'react'
-import { Columnas, Seccion } from '@/components/pagina'
+import { Columnas, Seccion, useGuardarSolo } from '@/components/pagina'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
@@ -65,6 +65,7 @@ function Bitrate({ d, refrescar }: { d: Destino; refrescar: () => void }) {
               locale="es-AR"
             />
           </div>
+          {/* este sigue con botón: en vivo, cada cambio corta a esa plataforma unos segundos */}
           <Button type="submit" size="sm" variant="secondary" disabled={!propio || propio === d.bitrate}>
             Aplicar
           </Button>
@@ -83,13 +84,14 @@ function Prioridad({ s, refrescar }: { s: Estado; refrescar: () => void }) {
     try {
       await post('/api/destinations/prioridad', { principal, piso: kbps })
       const nombre = s.destinations.find((d) => d.id === principal)?.name
-      toast.success(nombre ? `${nombre} es la principal` : 'Sin plataforma principal')
+      toast.success(principal === actual.principal ? `Piso: ${numero(kbps)} kbps` : nombre ? `${nombre} es la principal` : 'Sin plataforma principal')
       refrescar()
     } catch (e) {
       toast.error((e as Error).message)
     }
   }
   const sinPrincipal = !s.destinations.some((d) => d.id === actual.principal)
+  useGuardarSolo(!sinPrincipal && piso && piso !== actual.piso ? String(piso) : null, (v) => guardar(actual.principal, +v))
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-end gap-2">
@@ -112,23 +114,12 @@ function Prioridad({ s, refrescar }: { s: Estado; refrescar: () => void }) {
           </Select>
         </div>
         {!sinPrincipal && (
-          <form
-            className="flex items-end gap-2"
-            onSubmit={(e) => {
-              e.preventDefault()
-              if (piso) guardar(actual.principal, piso)
-            }}
-          >
-            <div className="grid gap-1">
-              <Label htmlFor="piso" className="text-xs font-normal text-muted-foreground">
-                Piso de las demás (kbps)
-              </Label>
-              <NumberField id="piso" className="h-8 w-36" value={piso} onValueChange={setPiso} min={500} max={20000} step={250} locale="es-AR" />
-            </div>
-            <Button type="submit" size="sm" variant="secondary" disabled={!piso || piso === actual.piso}>
-              Aplicar
-            </Button>
-          </form>
+          <div className="grid gap-1">
+            <Label htmlFor="piso" className="text-xs font-normal text-muted-foreground">
+              Piso de las demás (kbps)
+            </Label>
+            <NumberField id="piso" className="h-8 w-36" value={piso} onValueChange={setPiso} min={500} max={20000} step={250} locale="es-AR" />
+          </div>
         )}
       </div>
       <p className="text-xs text-muted-foreground">

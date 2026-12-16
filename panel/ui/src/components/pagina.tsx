@@ -86,6 +86,36 @@ export function Seccion({
   )
 }
 
+/**
+ * Guarda solo, un momento después del último cambio. `valor` es lo que hay que guardar (en texto, para comparar) o `null`
+ * si todavía no se puede: mientras tanto espera. Al irse de la página guarda lo que quedó sin guardar.
+ */
+export function useGuardarSolo(valor: string | null, guardar: (valor: string) => void, espera = 800) {
+  const ultimo = React.useRef(guardar)
+  ultimo.current = guardar
+  const pendiente = React.useRef<string | null>(null)
+  React.useEffect(() => {
+    pendiente.current = valor
+    if (valor === null) return
+    const t = setTimeout(() => {
+      pendiente.current = null
+      ultimo.current(valor)
+    }, espera)
+    return () => clearTimeout(t)
+  }, [valor, espera])
+  React.useEffect(() => {
+    const ya = () => {
+      if (pendiente.current !== null) ultimo.current(pendiente.current)
+      pendiente.current = null
+    }
+    window.addEventListener('pagehide', ya)
+    return () => {
+      window.removeEventListener('pagehide', ya)
+      ya()
+    }
+  }, [])
+}
+
 /** La barra de guardar: siempre abajo a la vista, con el botón a la izquierda y lo que pasó al lado. */
 export function BarraGuardar({
   guardar,
