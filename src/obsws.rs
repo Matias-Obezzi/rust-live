@@ -9,7 +9,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tungstenite::handshake::server::{Request, Response};
 use tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
 use tungstenite::{Message, WebSocket, accept_hdr};
@@ -80,6 +80,7 @@ struct Seen {
     record: bool,
     paused: bool,
     replay: bool,
+    saved: Option<PathBuf>,
     mutes: Vec<(Id, bool)>,
 }
 
@@ -96,6 +97,7 @@ impl Seen {
             record: o.record.is_some(),
             paused: o.paused,
             replay: o.replay.is_some(),
+            saved: o.saved.clone(),
             mutes: p.sources.iter().filter(|s| s.kind.has_audio()).map(|s| (s.id, s.audio.muted)).collect(),
         }
     }
@@ -211,6 +213,9 @@ fn changes(sh: &Shared, a: &Seen, b: &Seen) -> Vec<(u64, &'static str, Value)> {
             out.push((OUTPUTS, kind, json!({ "outputActive": is, "outputState": state(is), "outputPath": null })));
         }
     }
+    if let Some(path) = b.saved.as_ref().filter(|_| a.saved != b.saved) {
+        out.push((OUTPUTS, "ReplayBufferSaved", json!({ "savedReplayPath": path.to_string_lossy() })));
+    }
     if a.paused != b.paused && b.record {
         let s = if b.paused { "OBS_WEBSOCKET_OUTPUT_PAUSED" } else { "OBS_WEBSOCKET_OUTPUT_RESUMED" };
         out.push((OUTPUTS, "RecordStateChanged", json!({ "outputActive": !b.paused, "outputState": s, "outputPath": null })));
@@ -235,6 +240,11 @@ fn answer(sh: &Shared, d: &Value) -> Value {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         sh.send(Cmd::Done(tx));
         let _ = rx.recv_timeout(Duration::from_millis(500));
+        // quien corta una grabación suele abrirla enseguida: que ya esté entera
+        let limit = Instant::now() + Duration::from_secs(8);
+        while kind == "StopRecord" && !sh.outputs.lock().settled() && Instant::now() < limit {
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
     let (status, data) = match result {
         Ok(v) => (json!({ "result": true, "code": 100 }), v),
@@ -413,6 +423,26 @@ fn request(sh: &Shared, kind: &str, d: &Value) -> Result<Value, (u32, String)> {
             *sh.screenshot.lock() = Some(path.into());
             Ok(Value::Null)
         }
+        "GetSourceScreenshot" => {
+            // shortcut: solo lo que sale al aire y en PNG; agregar fuentes sueltas si alguna app las pide
+            if d["sourceName"].as_str() != p.scene(p.program).map(|s| s.name.as_str()) || d["imageFormat"].as_str() != Some("png") {
+                return Err((600, "Solo se puede capturar la escena al aire, en png.".into()));
+            }
+            let path = std::env::temp_dir().join(format!("rust-live-{}.png", u64::from_le_bytes(random_bytes(8).try_into().unwrap())));
+            *sh.screenshot.lock() = Some(path.clone());
+            let limit = Instant::now() + Duration::from_secs(5);
+            while !path.exists() && Instant::now() < limit {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let png = std::fs::read(&path).map_err(|_| (702, "La captura no salió.".to_string()))?;
+            let _ = std::fs::remove_file(&path);
+            Ok(json!({ "imageData": format!("data:image/png;base64,{}", B64.encode(png)) }))
+        }
+        "GetProfileParameter" => {
+            // lo único que otras apps miran: cuánto guarda la repetición
+            let seconds = (d["parameterName"] == "RecRBTime").then(|| p.settings.replay_seconds.to_string());
+            Ok(json!({ "parameterValue": seconds, "defaultParameterValue": null }))
+        }
         "GetVideoSettings" => {
             let s = &p.settings;
             Ok(json!({
@@ -430,7 +460,8 @@ const REQUESTS: &[&str] = &[
     "ToggleStream", "GetRecordStatus", "StartRecord", "StopRecord", "ToggleRecord", "PauseRecord", "ResumeRecord", "ToggleRecordPause", "GetRecordDirectory",
     "GetReplayBufferStatus", "StartReplayBuffer", "StopReplayBuffer", "ToggleReplayBuffer", "SaveReplayBuffer", "GetInputList", "GetInputMute",
     "SetInputMute", "ToggleInputMute", "GetInputVolume", "SetInputVolume", "TriggerMediaInputAction", "GetSceneItemList", "GetSceneItemId",
-    "GetSceneItemEnabled", "SetSceneItemEnabled", "SaveSourceScreenshot", "GetVideoSettings", "Sleep",
+    "GetSceneItemEnabled", "SetSceneItemEnabled", "SaveSourceScreenshot", "GetSourceScreenshot", "GetProfileParameter",
+    "GetVideoSettings", "Sleep",
 ];
 
 #[cfg(test)]
@@ -456,5 +487,18 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(Cmd::Do(Action::Scene(9)))));
         assert_eq!(answer(&sh, &json!({ "requestType": "StopStream" }))["requestStatus"]["code"], 501);
         assert_eq!(answer(&sh, &json!({ "requestType": "Inventado" }))["requestStatus"]["code"], 204);
+    }
+
+    /// Lo que le pide Valoranchi a OBS para sacar sus clips.
+    #[test]
+    fn tells_about_a_saved_replay() {
+        let (sh, _rx) = Shared::new(Project::default());
+        let v = answer(&sh, &json!({ "requestType": "GetProfileParameter", "requestData": { "parameterCategory": "AdvOut", "parameterName": "RecRBTime" } }));
+        assert_eq!(v["responseData"]["parameterValue"], "30");
+        let before = Seen::now(&sh);
+        sh.outputs.lock().saved = Some("C:/clips/a.mp4".into());
+        let events = changes(&sh, &before, &Seen::now(&sh));
+        assert_eq!(events.len(), 1);
+        assert_eq!((events[0].1, &events[0].2["savedReplayPath"]), ("ReplayBufferSaved", &json!("C:/clips/a.mp4")));
     }
 }

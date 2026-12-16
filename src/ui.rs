@@ -784,7 +784,11 @@ impl App {
                 let (sh, seconds, dir) = (self.sh.clone(), self.p.settings.replay_seconds, self.p.settings.record.dir.clone());
                 std::thread::spawn(move || {
                     sh.send(match output::save_replay(&ring, seconds, &dir) {
-                        Ok(p) => Cmd::Info(format!("Repetición guardada en {}", p.display())),
+                        Ok(p) => {
+                            let text = format!("Repetición guardada en {}", p.display());
+                            sh.outputs.lock().saved = Some(p);
+                            Cmd::Info(text)
+                        }
                         Err(e) => Cmd::Error(format!("No se pudo guardar la repetición: {e}")),
                     })
                 });

@@ -370,6 +370,8 @@ pub struct Outputs {
     pub record: Option<Output>,
     pub replay: Option<Output>,
     pub paused: bool,
+    /// La última repetición guardada.
+    pub saved: Option<PathBuf>,
     closing: Vec<JoinHandle<()>>,
 }
 
@@ -390,6 +392,10 @@ impl Outputs {
     pub fn close(&mut self, o: Option<Output>) {
         self.closing.retain(|h| !h.is_finished());
         self.closing.extend(o.map(Output::finish));
+    }
+    /// Lo que se cortó ya terminó de escribirse.
+    pub fn settled(&self) -> bool {
+        self.closing.iter().all(JoinHandle::is_finished)
     }
     /// Al salir: corta todo. Hay que esperar lo que devuelve para que las grabaciones queden enteras.
     pub fn close_all(&mut self) -> Vec<JoinHandle<()>> {

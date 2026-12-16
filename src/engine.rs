@@ -618,7 +618,11 @@ impl Engine {
         let (w, h) = (t.w, t.h);
         std::thread::spawn(move || {
             let _ = path.parent().map(std::fs::create_dir_all);
-            if let Err(e) = image::save_buffer(&path, &px, w, h, image::ExtendedColorType::Rgba8) {
+            // con otro nombre hasta que esté entera: hay quien la espera para leerla
+            let part = path.with_extension("parte");
+            let format = image::ImageFormat::from_path(&path).unwrap_or(image::ImageFormat::Png);
+            let saved = image::save_buffer_with_format(&part, &px, w, h, image::ExtendedColorType::Rgba8, format).map_err(|e| e.to_string());
+            if let Err(e) = saved.and_then(|_| std::fs::rename(&part, &path).map_err(|e| e.to_string())) {
                 crate::log(&format!("Captura: {e}"));
             }
         });
