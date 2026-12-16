@@ -1,4 +1,5 @@
 //! Las ventanitas: propiedades, filtros, transformación, audio avanzado, transición y ajustes.
+use crate::guide::TOPICS;
 use crate::model::*;
 use crate::ui::{ACCENT, App, bold, Capture, Tab, DIM, RED, help_button, icon_button, reorder, shift};
 use crate::panes::Pane;
@@ -45,6 +46,8 @@ pub enum Dialog {
     /// Las colecciones de OBS que hay y, cuando ya se trajo una, qué revisar.
     Obs(Vec<(String, PathBuf)>, Option<Vec<String>>),
     Rename(Target, String),
+    /// Cómo se usa la app.
+    Guide,
     Quit,
 }
 
@@ -119,18 +122,19 @@ impl App {
             Dialog::Channel => Some("Título y categoría".into()),
             Dialog::Obs(..) => Some("Traer escenas de OBS".into()),
             Dialog::Rename(t, _) => name(t).map(|_| "Renombrar".into()),
+            Dialog::Guide => Some("Cómo usar Rust Live".into()),
             Dialog::Quit => Some("¿Cortar y salir?".into()),
         };
         let Some(title) = title else { return }; // lo borraron mientras estaba abierto
         let width: f32 = match d {
             Dialog::Settings(_) => 980.,
-            Dialog::Audio | Dialog::Channel => 860.,
+            Dialog::Audio | Dialog::Channel | Dialog::Guide => 860.,
             Dialog::Filters(..) => 620.,
             Dialog::Rename(..) | Dialog::Quit => 300.,
             _ => 440.,
         };
         // adentro llevan una página, que tiene su propio desplazamiento
-        let tall = matches!(d, Dialog::Settings(_) | Dialog::Channel);
+        let tall = matches!(d, Dialog::Settings(_) | Dialog::Channel | Dialog::Guide);
         let height = if matches!(d, Dialog::Quit) { 112. } else if width < 400. { 90. } else if tall { (area.height() - 120.).min(700.) } else { 400. };
         let (mut open, mut done) = (true, false);
         let shown = egui::Window::new(title)
@@ -205,6 +209,7 @@ impl App {
                 }
                 return ok;
             }
+            Dialog::Guide => return self.guide(ui),
             Dialog::Quit => {
                 ui.label("Estás transmitiendo o grabando. Si salís se corta; la grabación queda guardada.");
                 let mut stay = false;
@@ -356,6 +361,66 @@ impl App {
             ScrollArea::vertical().id_salt(*tab).auto_shrink(false).show(ui, |ui| egui::Frame::new().inner_margin(margin).show(ui, |ui| self.section(ui, tab)));
         });
         help(ui.ctx());
+    }
+
+    /// La guía: se puede leer de corrido, con Siguiente, o ir directo a un tema.
+    fn guide(&mut self, ui: &mut Ui) -> bool {
+        let (mut done, last) = (false, TOPICS.len() - 1);
+        egui::Panel::left("temas").resizable(false).exact_size(170.).frame(egui::Frame::new().inner_margin(egui::Margin { right: 10, ..Default::default() })).show(ui, |ui| {
+            ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+                for (n, (name, _)) in TOPICS.iter().enumerate() {
+                    if ui.add(egui::Button::selectable(self.topic == n, *name).min_size(egui::vec2(0., 28.))).clicked() {
+                        self.topic = n;
+                    }
+                }
+            });
+        });
+        page_style(ui);
+        egui::Panel::bottom("pasos").show_separator_line(false).frame(egui::Frame::new().inner_margin(egui::Margin { left: 22, right: 22, top: 10, bottom: 4 })).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.colored_label(DIM, format!("{} de {}", self.topic + 1, last + 1));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let next = if self.topic < last { "Siguiente" } else { "Listo" };
+                    if ui.add(egui::Button::new(bold(next).color(Color32::WHITE)).fill(ACCENT)).clicked() {
+                        done = self.topic == last;
+                        self.topic = if done { 0 } else { self.topic + 1 };
+                    }
+                    if self.topic > 0 && action(ui, "Anterior").clicked() {
+                        self.topic -= 1;
+                    }
+                });
+            });
+        });
+        let mut go = None;
+        egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(egui::Margin { left: 10, ..Default::default() })).show(ui, |ui| {
+            let margin = egui::Margin { left: 12, right: 22, top: 12, bottom: 0 };
+            ScrollArea::vertical().id_salt(self.topic).auto_shrink(false).show(ui, |ui| egui::Frame::new().inner_margin(margin).show(ui, |ui| {
+                for c in TOPICS[self.topic].1 {
+                    card(ui, c.title, "", |ui| {
+                        for (n, t) in c.steps.iter().enumerate() {
+                            ui.horizontal_top(|ui| {
+                                ui.add_sized([14., 18.], egui::Label::new(bold(&(n + 1).to_string()).color(ACCENT)));
+                                ui.vertical(|ui| ui.label(*t));
+                            });
+                        }
+                        if let Some((text, to)) = c.go
+                            && action(ui, text).clicked()
+                        {
+                            go = Some(to);
+                        }
+                    });
+                }
+            }));
+        });
+        match go {
+            Some(page) if page.starts_with('/') => {
+                self.open_page(page);
+                return true;
+            }
+            Some(section) => self.open_section(section),
+            None => {}
+        }
+        done
     }
 
     fn section(&mut self, ui: &mut Ui, tab: &str) {
@@ -1293,6 +1358,14 @@ fn audio_fx(ui: &mut Ui, fx: &mut AudioFx, others: &[(Id, String)]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_guide_only_opens_things_that_exist() {
+        for (_, to) in TOPICS.iter().flat_map(|t| t.1).filter_map(|c| c.go) {
+            assert!(["/chat", "/pantallas"].contains(&to) || SECTIONS.iter().any(|s| s.0 == to), "{to}");
+        }
+    }
+
 
     #[test]
     fn dropped_files_become_sources() {

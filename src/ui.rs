@@ -232,6 +232,8 @@ pub struct App {
     pub page_url: String,
     pub dialog_layer: Option<egui::LayerId>,
     logo: Option<egui::TextureHandle>,
+    /// Por qué tema va la guía.
+    pub topic: usize,
     /// Cuántos estados entraron en la barra de arriba: los demás van abajo.
     chips_up: usize,
     kit_was_ready: bool,
@@ -291,11 +293,12 @@ pub fn run(sh: Arc<Shared>, rx: Receiver<Cmd>) {
         page_url: String::new(),
         dialog_layer: None,
         logo: None,
+        topic: 0,
         chips_up: 0,
         kit_was_ready: false,
         selected: 0,
         drag: None,
-        dialog: None,
+        dialog: (!data_dir().join("proyecto.json").exists()).then_some(Dialog::Guide), // la primera vez
         lists: Arc::default(),
         toasts: vec![],
         levels: HashMap::new(),
@@ -1156,6 +1159,9 @@ impl App {
                 }
                 ui.spacing_mut().item_spacing.x = gap;
                 ui.add_space(8.);
+                if ui.add(help_button()).on_hover_text("Cómo usar Rust Live (F1)").clicked() {
+                    self.dialog = Some(Dialog::Guide);
+                }
                 if ui.button("Ajustes").clicked() {
                     self.open_page("/config");
                 }
@@ -1514,6 +1520,9 @@ impl App {
         }
         if key(Modifiers::CTRL, Key::Z) {
             self.step(true);
+        }
+        if key(Modifiers::NONE, Key::F1) {
+            self.dialog = Some(Dialog::Guide);
         }
         if self.dialog.is_some() || self.tab != Tab::Studio {
             return;

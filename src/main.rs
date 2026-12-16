@@ -14,6 +14,7 @@ mod filters;
 mod game;
 mod gpu;
 mod guardian;
+mod guide;
 mod kit;
 mod model;
 mod obsws;
