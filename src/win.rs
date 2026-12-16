@@ -1,6 +1,9 @@
 //! Lo suelto de Windows: ventanas, monitores, procesos y teclas.
+use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+use windows::Win32::Devices::Display::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -205,6 +208,57 @@ pub fn screens() -> Vec<Screen> {
     let _ = unsafe { EnumDisplayMonitors(None, None, Some(each), LPARAM(&raw mut out as isize)) };
     out.sort_by_key(|s| !s.primary);
     out
+}
+
+/// En qué pantalla está una ventana. `None` si está minimizada: ahí Windows la ubica en cualquier lado.
+pub fn screen_of(h: HWND) -> Option<isize> {
+    unsafe { (!IsIconic(h).as_bool()).then(|| MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST).0 as isize) }
+}
+
+/// Los nits del blanco común en esa pantalla si está en HDR, o `None`. Se pregunta cada 2 s: se puede prender en cualquier momento.
+pub fn hdr_white(screen: isize) -> Option<f32> {
+    static KNOWN: Mutex<Option<(Instant, HashMap<String, f32>)>> = Mutex::new(None);
+    let mut i = MONITORINFOEXW::default();
+    i.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    unsafe { GetMonitorInfoW(HMONITOR(screen as _), (&raw mut i).cast()) }.ok().ok()?;
+    let mut known = KNOWN.lock();
+    if known.as_ref().is_none_or(|k| k.0.elapsed() > Duration::from_secs(2)) {
+        *known = Some((Instant::now(), hdr_screens()));
+    }
+    known.as_ref()?.1.get(&text(&i.szDevice)).copied()
+}
+
+fn text(s: &[u16]) -> String {
+    String::from_utf16_lossy(&s[..s.iter().position(|c| *c == 0).unwrap_or(s.len())])
+}
+
+/// Las pantallas en HDR, por su nombre, y los nits de su blanco.
+fn hdr_screens() -> HashMap<String, f32> {
+    let header = |kind, size, adapter, id| DISPLAYCONFIG_DEVICE_INFO_HEADER { r#type: kind, size: size as u32, adapterId: adapter, id };
+    unsafe {
+        let (mut np, mut nm) = (0, 0);
+        let _ = GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm);
+        let (mut paths, mut modes) = (vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize], vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize]);
+        if QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut np, paths.as_mut_ptr(), &mut nm, modes.as_mut_ptr(), None).is_err() {
+            return HashMap::new();
+        }
+        let one = |p: &DISPLAYCONFIG_PATH_INFO| {
+            let t = (p.targetInfo.adapterId, p.targetInfo.id);
+            let mut color = DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO::default();
+            color.header = header(DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO, size_of_val(&color), t.0, t.1);
+            let on = DisplayConfigGetDeviceInfo(&mut color.header) == 0 && color.Anonymous.value & 2 != 0;
+            let mut name = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+            name.header = header(DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, size_of_val(&name), p.sourceInfo.adapterId, p.sourceInfo.id);
+            if !on || DisplayConfigGetDeviceInfo(&mut name.header) != 0 {
+                return None;
+            }
+            let mut white = DISPLAYCONFIG_SDR_WHITE_LEVEL::default();
+            white.header = header(DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, size_of_val(&white), t.0, t.1);
+            let level = if DisplayConfigGetDeviceInfo(&mut white.header) == 0 { white.SDRWhiteLevel } else { 1000 }; // 1000: 80 nits
+            Some((text(&name.viewGdiDeviceName), level.max(1000) as f32 * 0.08))
+        };
+        paths.iter().take(np as usize).filter_map(one).collect()
+    }
 }
 
 /// Cada pantalla por su código de Windows, el que guardan otros programas.

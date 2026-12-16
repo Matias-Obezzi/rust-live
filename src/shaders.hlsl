@@ -196,13 +196,14 @@ float4 ps_blur(V i) : SV_Target {
     }
     return sum / total;
 }
-// la entrada es scRGB (1.0 = 80 nits, lineal). p0 tipo, blanco SDR, máximo de entrada en nits
+// la entrada es scRGB (1.0 = 80 nits, lineal). p0 tipo (2: tal cual, sin pasarse del blanco), blanco SDR, máximo de entrada en nits
 float3 srgb(float3 c) { c = saturate(c); return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1 / 2.4) - 0.055; }
 float4 ps_tonemap(V i) : SV_Target {
     float4 c = t0.Sample(lin, i.uv);
     float3 rgb = max(c.rgb, 0) * 80 / p0.y;
     float top = p0.z / p0.y;
     if (p0.x < 0.5) rgb = rgb * (1 + rgb / (top * top)) / (1 + rgb);
+    else if (p0.x > 1.5) rgb /= max(1, max(max(rgb.r, rgb.g), rgb.b));
     else {
         float m = max(max(rgb.r, rgb.g), rgb.b);
         rgb *= m > 0.0001 ? (m * (1 + m / (top * top)) / (1 + m)) / m : 0;

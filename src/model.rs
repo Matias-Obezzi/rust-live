@@ -270,7 +270,7 @@ options!(
 
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
 pub enum Kind {
-    Display { monitor: String, cursor: bool, hdr: bool },
+    Display { monitor: String, cursor: bool },
     /// `title` y `exe` para encontrarla de nuevo si se cierra y vuelve.
     Window { title: String, exe: String, cursor: bool, client: bool },
     /// Con el gancho de OBS metido en el juego.
@@ -293,7 +293,7 @@ impl Kind {
     pub fn all() -> Vec<Kind> {
         let css = "body { background-color: transparent; overflow: hidden; }";
         vec![
-            Kind::Display { monitor: String::new(), cursor: true, hdr: false },
+            Kind::Display { monitor: String::new(), cursor: true },
             Kind::Window { title: String::new(), exe: String::new(), cursor: true, client: true },
             Kind::Game { title: String::new(), exe: String::new() },
             Kind::Camera { device: String::new(), width: 0, height: 0, fps: 0, deinterlace: false },

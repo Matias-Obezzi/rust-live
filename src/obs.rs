@@ -311,7 +311,7 @@ impl Import<'_> {
                 if monitor.is_empty() {
                     self.note(name, "no se encontró esa pantalla, quedó la principal.");
                 }
-                Kind::Display { monitor, cursor: yes(v, "capture_cursor", true), hdr: false }
+                Kind::Display { monitor, cursor: yes(v, "capture_cursor", true) }
             }
             "window_capture" | "game_capture" => {
                 let game = id == "game_capture";

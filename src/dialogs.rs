@@ -911,10 +911,9 @@ fn window_row(ui: &mut Ui, name: &str, title: &mut String, exe: &mut String, l: 
 
 fn kind_form(ui: &mut Ui, k: &mut Kind, l: &Lists, shared: &Arc<Mutex<Lists>>) {
     match k {
-        Kind::Display { monitor, cursor, hdr } => {
+        Kind::Display { monitor, cursor } => {
             pick(ui, "Pantalla", monitor, &l.screens, "La principal");
             check(ui, "Mostrar el cursor", cursor);
-            check(ui, "La pantalla está en HDR", hdr);
         }
         Kind::Window { title, exe, cursor, client } => {
             window_row(ui, "Ventana", title, exe, l);

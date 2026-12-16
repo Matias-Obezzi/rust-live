@@ -58,17 +58,17 @@ impl Live {
         self.retry = Instant::now() + Duration::from_secs(1);
         let fail = |e: &dyn std::fmt::Display| crate::log_once(&e.to_string());
         match &self.kind {
-            Kind::Display { monitor, cursor, hdr } => {
+            Kind::Display { monitor, cursor } => {
                 let screens = win::screens();
                 let Some(s) = screens.iter().find(|s| s.id == *monitor).or(screens.first()) else { return };
-                match capture::screen_item(s.handle).and_then(|i| Capture::new(gpu, i, *cursor, *hdr, None)) {
+                match capture::screen_item(s.handle).and_then(|i| Capture::new(gpu, i, *cursor, Some(s.handle), None)) {
                     Ok(c) => self.imp = Imp::Capture(Box::new(c)),
                     Err(e) => fail(&format!("Captura de pantalla: {e}")),
                 }
             }
             Kind::Window { title, exe, cursor, client } => {
                 let Some(h) = win::find_window(title, exe) else { return };
-                match capture::window_item(h).and_then(|i| Capture::new(gpu, i, *cursor, false, Some((h, *client)))) {
+                match capture::window_item(h).and_then(|i| Capture::new(gpu, i, *cursor, None, Some((h, *client)))) {
                     Ok(c) => self.imp = Imp::Capture(Box::new(c)),
                     Err(e) => fail(&format!("Captura de ventana: {e}")),
                 }
@@ -201,7 +201,7 @@ impl Live {
             Imp::Browser(page, cap) => {
                 // también llega otro si el navegador se cayó y hubo que abrir la página de nuevo
                 if let Some(item) = page.item.lock().take() {
-                    *cap = Some(Box::new(Capture::new(gpu, item, false, false, None)?));
+                    *cap = Some(Box::new(Capture::new(gpu, item, false, None, None)?));
                 }
                 if let Some(c) = cap {
                     c.poll(gpu)?;
@@ -247,13 +247,18 @@ impl Live {
             self.out = None;
             return Ok(());
         };
-        let hdr = matches!(&self.imp, Imp::Capture(c) if c.hdr) || matches!(&self.imp, Imp::Game(_, _, Some(g)) if g.hdr);
-        let raw = if hdr { self.tonemap(gpu, &raw, &s.fx)? } else { raw };
+        let white = match &self.imp {
+            Imp::Capture(c) => c.white,
+            Imp::Game(h, _, Some(g)) if g.hdr => Some(win::screen_of(windows::Win32::Foundation::HWND(*h as _)).and_then(win::hdr_white).unwrap_or(240.)),
+            _ => None,
+        };
+        let raw = if let Some(w) = white { self.tonemap(gpu, &raw, &s.fx, w)? } else { raw };
         self.out = Some(chain(gpu, &s.fx, &mut self.fx, raw, dt, fps)?);
         Ok(())
     }
 
-    fn tonemap(&mut self, gpu: &Gpu, raw: &Tex, fx: &[VideoFilter]) -> Result<Tex> {
+    /// De HDR a color común. Sin el filtro, lo que no es HDR queda idéntico y solo se baja lo que brilla más que el blanco.
+    fn tonemap(&mut self, gpu: &Gpu, raw: &Tex, fx: &[VideoFilter], white: f32) -> Result<Tex> {
         let chosen = fx.iter().filter(|f| f.enabled).find_map(|f| match f.fx {
             VideoFx::HdrTonemap { kind, sdr_white, hdr_max } => Some([kind as u32 as f32, sdr_white, hdr_max, 0.]),
             _ => None,
@@ -262,7 +267,7 @@ impl Live {
             self.tone = Some(gpu.texture(raw.w, raw.h, RGBA, None)?);
         }
         let t = self.tone.clone().unwrap();
-        gpu.draw(&t, "ps_tonemap", &[Some(raw.srv.clone())], &[chosen.unwrap_or([0., 300., 1000., 0.])], &FULL, None);
+        gpu.draw(&t, "ps_tonemap", &[Some(raw.srv.clone())], &[chosen.unwrap_or([2., white, 0., 0.])], &FULL, None);
         Ok(t)
     }
 }

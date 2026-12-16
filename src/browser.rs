@@ -430,7 +430,7 @@ mod tests {
         while Instant::now() < limit {
             std::thread::sleep(Duration::from_millis(50));
             if let Some(item) = page.item.lock().take() {
-                cap = Some(Capture::new(&gpu, item, false, false, None).unwrap());
+                cap = Some(Capture::new(&gpu, item, false, None, None).unwrap());
             }
             if let Some(c) = &mut cap {
                 c.poll(&gpu).unwrap();
