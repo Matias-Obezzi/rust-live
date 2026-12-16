@@ -53,6 +53,36 @@ fn app_icon() -> Option<Icon> {
     Icon::from_resource(1, Some(winit::dpi::PhysicalSize::new(48, 48))).ok()
 }
 
+/// Un punto de estado. Se dibuja: el de la letra queda chico y más abajo que el texto.
+fn dot(ui: &mut Ui, c: Color32) {
+    let (r, _) = ui.allocate_exact_size(vec2(8., 8.), Sense::hover());
+    ui.painter().circle_filled(r.center(), 4., c);
+}
+
+/// Cómo está algo: lo muestra la barra de arriba, y al tocarlo se abre su sección de Ajustes.
+struct Chip {
+    color: Color32,
+    text: String,
+    tip: String,
+    section: &'static str,
+}
+
+/// `None` si no entra.
+fn chip(ui: &mut Ui, c: &Chip) -> Option<egui::Response> {
+    let text = ui.painter().layout_no_wrap(c.text.clone(), FontId::proportional(13.), c.color.lerp_to_gamma(Color32::WHITE, 0.35));
+    let size = vec2(text.size().x + 32., 24.);
+    if size.x > ui.available_width() {
+        return None;
+    }
+    let (r, resp) = ui.allocate_exact_size(size, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &c.text));
+    let strong = if resp.hovered() || resp.has_focus() { 0.3 } else { 0.15 };
+    ui.painter().rect_filled(r, 12, c.color.gamma_multiply(strong));
+    ui.painter().circle_filled(pos2(r.left() + 13., r.center().y), 4., c.color);
+    ui.painter().galley(pos2(r.left() + 22., r.center().y - text.size().y / 2.), text, Color32::WHITE);
+    Some(resp.on_hover_text(&c.tip))
+}
+
 /// Minimizar, maximizar y cerrar: del alto de la barra y pegados al borde, como los de Windows.
 fn bar_button(ui: &mut Ui, c: char, help: &str, over: Color32) -> bool {
     let (r, resp) = ui.allocate_exact_size(vec2(46., BAR), Sense::click());
@@ -202,6 +232,8 @@ pub struct App {
     pub page_url: String,
     pub dialog_layer: Option<egui::LayerId>,
     logo: Option<egui::TextureHandle>,
+    /// Cuántos estados entraron en la barra de arriba: los demás van abajo.
+    chips_up: usize,
     kit_was_ready: bool,
 
     pub selected: Id,
@@ -259,6 +291,7 @@ pub fn run(sh: Arc<Shared>, rx: Receiver<Cmd>) {
         page_url: String::new(),
         dialog_layer: None,
         logo: None,
+        chips_up: 0,
         kit_was_ready: false,
         selected: 0,
         drag: None,
@@ -1155,46 +1188,71 @@ impl App {
                 if ui.toggle_value(&mut studio, "Modo estudio").on_hover_text("Preparar una escena sin que salga al aire").clicked() {
                     self.act(Action::ToggleStudio);
                 }
-                let delay = self.sh.kit.lock().delay().filter(|_| kit);
-                if let Some((n, text)) = delay {
-                    let c = [ACCENT, if self.streaming { GREEN } else { DIM }, YELLOW][n - 1];
-                    // en una ventana angosta no entra: el estado sigue estando en Controles
-                    if ui.available_width() > 230. {
-                        ui.add_space(4.);
-                        let text = RichText::new(format!("● {text}")).color(c.lerp_to_gamma(Color32::WHITE, 0.25));
-                        if ui.add(egui::Button::new(text).fill(c.gamma_multiply(0.16)).corner_radius(12)).on_hover_text("Ver el delay").clicked() {
-                            self.open_page("/delay");
-                        }
-                    }
-                }
+                // lo que queda en el medio
+                let chips = self.chips();
+                ui.allocate_ui_with_layout(ui.available_size(), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add_space(8.);
+                    self.chips_up = self.show_chips(ui, &chips);
+                });
             });
         });
+    }
+
+    /// Los dibuja en orden hasta que no entren más, y dice cuántos entraron.
+    fn show_chips(&mut self, ui: &mut Ui, chips: &[Chip]) -> usize {
+        for (n, c) in chips.iter().enumerate() {
+            let Some(r) = chip(ui, c) else { return n };
+            if r.clicked() {
+                self.open_section(c.section);
+            }
+        }
+        chips.len()
+    }
+
+    /// Todo lo que está andando, de lo más a lo menos importante.
+    fn chips(&self) -> Vec<Chip> {
+        let mut all = vec![];
+        let mut add = |color, text: String, tip: &str, section| all.push(Chip { color, text, tip: tip.into(), section });
+        let o = self.sh.outputs.lock();
+        if let Some(st) = &o.stream {
+            let x = st.stats.lock().clone();
+            add(RED, format!("Al aire {} · {} kbps", clock(st.time()), x.kbps), "Hace cuánto estás transmitiendo y cuánto se manda", "Consumo");
+            if x.skipped > 0 {
+                add(YELLOW, format!("{} cuadros perdidos", x.skipped), "El codificador no llega: bajá la calidad o la resolución.", "Transmisión");
+            }
+        } else if self.streaming {
+            add(YELLOW, "Reconectando…".into(), "Se cortó la transmisión: se reintenta sola", "Plataformas");
+        } else {
+            add(DIM, "Sin transmitir".into(), "Para salir al aire, tocá Transmitir en Controles", "Transmisión");
+        }
+        if let Some(r) = &o.record {
+            let (c, what) = if o.paused { (YELLOW, "Grabación en pausa") } else { (RED, "Grabando") };
+            add(c, format!("{what} {}", clock(r.time())), "Ver la grabación", "Grabación");
+        }
+        let replay = o.replay.is_some();
+        drop(o);
+        let k = self.sh.kit.lock();
+        if let Some((n, text)) = k.delay().filter(|_| self.p.settings.kit.enabled) {
+            add([ACCENT, if self.streaming { GREEN } else { DIM }, YELLOW][n - 1], text, "Ver el delay", "Delay");
+            if let Some(lost) = k.state["red"]["perdida"].as_f64().filter(|_| k.state["sending"] == true) {
+                let c = if lost < 0.1 { GREEN } else if lost < 0.3 { YELLOW } else { RED };
+                let tip = "Lo que la PC tuvo que volver a mandar en los últimos 10 s. Con más de 0,3 % la subida no da abasto y las plataformas se atrasan.";
+                add(c, format!("Pérdida {lost:.2} %").replace('.', ","), tip, "Consumo");
+            }
+            let (c, tip) = bot_health(&k.bot);
+            add(c, "Bot".into(), &tip, "Bot");
+        }
+        if replay {
+            add(GREEN, "Repetición prendida".into(), "Guardala con el botón de Controles o con un atajo", "Grabación");
+        }
+        all
     }
 
     fn status_bar(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             let s = self.sh.stats.lock().clone();
-            let o = self.sh.outputs.lock();
-            if let Some(st) = &o.stream {
-                let x = st.stats.lock().clone();
-                ui.colored_label(RED, format!("● Al aire {} · {} kbps", clock(st.time()), x.kbps));
-                if x.skipped > 0 {
-                    ui.colored_label(YELLOW, format!("{} cuadros perdidos", x.skipped)).on_hover_text("El codificador no llega: bajá la calidad o la resolución.");
-                }
-            } else if self.streaming {
-                ui.colored_label(YELLOW, "Reconectando…");
-            }
-            if let Some(r) = &o.record {
-                let what = if o.paused { "Grabación en pausa" } else { "● Grabando" };
-                ui.colored_label(if o.paused { YELLOW } else { RED }, format!("{what} {}", clock(r.time())));
-            }
-            if o.replay.is_some() {
-                ui.colored_label(GREEN, "Repetición prendida");
-            }
-            if !o.any() && !self.streaming {
-                ui.colored_label(DIM, "Sin transmitir");
-            }
-            drop(o);
+            let chips = self.chips();
+            self.show_chips(ui, &chips[self.chips_up.min(chips.len())..]);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.colored_label(DIM, format!("CPU {:.1} % · {:.0} MB", s.cpu, s.memory));
                 let low = s.fps > 0. && s.fps < self.p.settings.fps as f32 * 0.95;
@@ -1625,8 +1683,11 @@ impl App {
             for i in 0..self.p.scenes.len() {
                 let (id, name) = (self.p.scenes[i].id, self.p.scenes[i].name.clone());
                 let live = self.p.studio && id == self.p.program;
-                let text = RichText::new(if live { format!("{name}  ●") } else { name.clone() });
+                let text = RichText::new(&name);
                 let r = row(ui, id == editing, |ui| {
+                    if live {
+                        dot(ui, RED);
+                    }
                     ui.add(egui::Label::new(if live { text.color(RED) } else { text }).truncate());
                 });
                 if r.clicked() {
@@ -1935,7 +1996,7 @@ impl App {
                         "error" => (RED, "error".into()),
                         _ => (DIM, String::new()),
                     };
-                    ui.colored_label(color, "●");
+                    dot(ui, color);
                     ui.add(egui::Label::new(d["name"].as_str().unwrap_or("")).truncate());
                     let r = ui.colored_label(color, text);
                     if let Some(e) = d["error"].as_str().filter(|e| !e.is_empty()) {
@@ -2018,6 +2079,17 @@ impl App {
     pub fn leave(&mut self) {
         self.leaving = true;
     }
+}
+
+/// El bot en un color, y cómo está en cada plataforma. La que no tiene cuenta no cuenta como problema.
+fn bot_health(b: &Value) -> (Color32, String) {
+    if b.is_null() {
+        return (YELLOW, "El bot no está corriendo: se abre solo en unos segundos".into());
+    }
+    let is = ["twitch", "kick"].map(|p| b[p].as_str().unwrap_or("sin conectar"));
+    let mut used = is.iter().filter(|s| **s != "sin conectar").peekable();
+    let c = if used.peek().is_none() { DIM } else if used.all(|s| *s == "conectado") { GREEN } else { YELLOW };
+    (c, format!("Twitch: {} · Kick: {}", is[0], is[1]))
 }
 
 /// Todas apretadas, y ningún Ctrl, Shift, Alt o Win de más: así F9 y Ctrl+F9 son distintos.
@@ -2117,6 +2189,14 @@ mod tests {
             v.into_iter().collect::<String>()
         };
         assert_eq!([after(0, 2), after(3, 0), after(1, 4), after(1, 1), after(1, 2), after(9, 0)], ["bacd", "dabc", "acdb", "abcd", "abcd", "abcd"]);
+    }
+
+    #[test]
+    fn the_bot_only_warns_about_the_accounts_in_use() {
+        let of = |t, k| bot_health(&json!({ "twitch": t, "kick": k })).0;
+        assert_eq!([of("conectado", "conectado"), of("conectado", "sin conectar")], [GREEN; 2]);
+        assert_eq!([of("conectado", "reconectando"), of("vencida", "sin conectar"), bot_health(&Value::Null).0], [YELLOW; 3]);
+        assert_eq!(of("sin conectar", "sin conectar"), DIM);
     }
 
     #[test]

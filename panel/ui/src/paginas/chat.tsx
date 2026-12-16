@@ -2,7 +2,6 @@
 // También va como panel angosto de OBS: la lista ocupa todo el alto que queda.
 import { BellIcon, BellOffIcon, ChevronRightIcon, UsersIcon } from 'lucide-react'
 import * as React from 'react'
-import { BarraEstado } from '@/components/barra-estado'
 import { Encabezado, Seccion } from '@/components/pagina'
 import {
   AlertDialog,
@@ -371,16 +370,59 @@ export default function Pagina() {
   const resumen = 'Campanita: ' + (ajustes.campana ? 'activada' : 'apagada') + (ajustes.alertas ? ' · alertas con sonido' : '')
   const e = menu?.e
 
+  const campanita = (
+    <Collapsible className={cn('shrink-0 rounded-lg border bg-card text-sm', ventana && 'min-w-48 flex-1')}>
+      <CollapsibleTrigger className="group flex w-full items-center gap-2 px-3 py-2 font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">
+        <ChevronRightIcon aria-hidden className="size-4 transition-transform group-data-[state=open]:rotate-90" />
+        {resumen}
+      </CollapsibleTrigger>
+      <CollapsibleContent className="space-y-3 px-3 pb-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <Button
+            variant={ajustes.campana ? 'default' : 'outline'}
+            size="sm"
+            aria-pressed={ajustes.campana}
+            onClick={() => {
+              cambiar({ campana: !ajustes.campana })
+              audio()
+            }}
+          >
+            {ajustes.campana ? <BellIcon aria-hidden /> : <BellOffIcon aria-hidden />}
+            {ajustes.campana ? 'Campanita activada' : 'Activar campanita'}
+          </Button>
+          <Label className="font-normal leading-snug">
+            <Switch checked={ajustes.alertas} onCheckedChange={(alertas) => cambiar({ alertas })} />
+            Sonar con follows, subs, bits, kicks y raids
+          </Label>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="space-y-1.5">
+            <Label htmlFor="chat-si">Sonar solo si dice</Label>
+            <Input id="chat-si" value={ajustes.si} placeholder="Vacío: suena con todos" onChange={(ev) => cambiar({ si: ev.target.value })} />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="chat-no">No sonar si dice</Label>
+            <Input
+              id="chat-no"
+              value={ajustes.no}
+              placeholder="Por ejemplo: el nombre de tu bot, !"
+              onChange={(ev) => cambiar({ no: ev.target.value })}
+            />
+          </div>
+        </div>
+        <p className="text-xs text-muted-foreground">
+          Separá con comas. Mira el nombre y el mensaje, sin importar mayúsculas ni tildes. Si un mensaje cumple los dos, no suena.
+        </p>
+      </CollapsibleContent>
+    </Collapsible>
+  )
+
   return (
     // alto de la pantalla menos la barra de arriba, el menú de abajo (en angosto) y los márgenes del marco
     <div className={cn('flex flex-col gap-3', ventana ? 'h-[calc(100dvh-1.5rem)]' : 'h-[calc(100dvh-8.5rem)] md:h-[calc(100dvh-5.5rem)]')}>
       <Encabezado
         titulo="Chat"
-        enVentana={
-          <div role="status" className="flex items-center gap-2">
-            <BarraEstado />
-          </div>
-        }
+        enVentana={campanita}
         acciones={
           viendo.length > 0 && (
             <Button
@@ -429,50 +471,7 @@ export default function Pagina() {
         }
       />
 
-      <Collapsible className="shrink-0 rounded-lg border bg-card text-sm">
-        <CollapsibleTrigger className="group flex w-full items-center gap-2 px-3 py-2 font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">
-          <ChevronRightIcon aria-hidden className="size-4 transition-transform group-data-[state=open]:rotate-90" />
-          {resumen}
-        </CollapsibleTrigger>
-        <CollapsibleContent className="space-y-3 px-3 pb-3">
-          <div className="flex flex-wrap items-center gap-3">
-            <Button
-              variant={ajustes.campana ? 'default' : 'outline'}
-              size="sm"
-              aria-pressed={ajustes.campana}
-              onClick={() => {
-                cambiar({ campana: !ajustes.campana })
-                audio()
-              }}
-            >
-              {ajustes.campana ? <BellIcon aria-hidden /> : <BellOffIcon aria-hidden />}
-              {ajustes.campana ? 'Campanita activada' : 'Activar campanita'}
-            </Button>
-            <Label className="font-normal leading-snug">
-              <Switch checked={ajustes.alertas} onCheckedChange={(alertas) => cambiar({ alertas })} />
-              Sonar con follows, subs, bits, kicks y raids
-            </Label>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="chat-si">Sonar solo si dice</Label>
-              <Input id="chat-si" value={ajustes.si} placeholder="Vacío: suena con todos" onChange={(ev) => cambiar({ si: ev.target.value })} />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="chat-no">No sonar si dice</Label>
-              <Input
-                id="chat-no"
-                value={ajustes.no}
-                placeholder="Por ejemplo: el nombre de tu bot, !"
-                onChange={(ev) => cambiar({ no: ev.target.value })}
-              />
-            </div>
-          </div>
-          <p className="text-xs text-muted-foreground">
-            Separá con comas. Mira el nombre y el mensaje, sin importar mayúsculas ni tildes. Si un mensaje cumple los dos, no suena.
-          </p>
-        </CollapsibleContent>
-      </Collapsible>
+      {!ventana && campanita}
 
       {quienesAbierto && (
         <div id="quienes" aria-live="polite" className="shrink-0">

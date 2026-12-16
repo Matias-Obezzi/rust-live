@@ -31,7 +31,7 @@ export function Encabezado({
   }, [])
   const signoAfuera = !!ventana && enVentana === undefined
   return (
-    <header className={cn('flex flex-wrap items-center', ventana ? 'gap-1' : 'mb-5 gap-3', signoAfuera && acciones && 'mb-3')}>
+    <header className={cn('flex flex-wrap items-center', ventana ? 'gap-1' : 'mb-5 gap-3', signoAfuera && acciones && 'mb-3', ventana && enVentana && 'items-start')}>
       <h1 className={cn('text-xl font-bold tracking-tight md:text-2xl', ventana && 'sr-only')}>{titulo}</h1>
       {ventana && enVentana}
       {ayuda && (

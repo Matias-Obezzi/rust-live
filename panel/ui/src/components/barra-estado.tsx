@@ -1,8 +1,7 @@
-// La barra de arriba: en vivo, delay, OBS, cada plataforma (Mb/s, atraso, saltos), la pérdida de la red y el bot.
+// La barra de arriba del panel en el navegador (adentro de la ventana, los estados los muestra el estudio): en vivo, delay, OBS, cada plataforma (Mb/s, atraso, saltos), la pérdida de la red y el bot.
 import * as React from 'react'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { type Destino, useEstado } from '@/lib/estado'
-import { ventana } from '@/lib/api'
 import { hace, mbps, numero, segundos } from '@/lib/formato'
 import { cn } from '@/lib/utils'
 
@@ -98,19 +97,14 @@ export function BarraEstado() {
   const total = viendo.reduce((a, [, n]) => a + n, 0)
   return (
     <>
-      {/* en la ventana, esto ya lo muestran los paneles del estudio */}
-      {!ventana && (
-        <>
-          <Pastilla tono={enVivo ? 'vivo' : 'apagado'}>{enVivo ? 'En vivo' : 'Fuera del aire'}</Pastilla>
-          <Pastilla tono={s.mode}>{modo}</Pastilla>
-          <Chip tono={s.obs ? 'ok' : 'apagado'} detalle={s.obs ? 'Lo que manda el estudio' : 'El estudio no está transmitiendo'}>
-            Estudio{s.obs && red?.entrada_kbps ? ` ${mbps(red.entrada_kbps)}` : ''}
-          </Chip>
-          {activas.map((d) => (
-            <ChipDestino key={d.id} d={d} />
-          ))}
-        </>
-      )}
+      <Pastilla tono={enVivo ? 'vivo' : 'apagado'}>{enVivo ? 'En vivo' : 'Fuera del aire'}</Pastilla>
+      <Pastilla tono={s.mode}>{modo}</Pastilla>
+      <Chip tono={s.obs ? 'ok' : 'apagado'} detalle={s.obs ? 'Lo que manda el estudio' : 'El estudio no está transmitiendo'}>
+        Estudio{s.obs && red?.entrada_kbps ? ` ${mbps(red.entrada_kbps)}` : ''}
+      </Chip>
+      {activas.map((d) => (
+        <ChipDestino key={d.id} d={d} />
+      ))}
       {s.sending && perdida != null && (
         <Chip
           tono={perdida < 0.1 ? 'ok' : perdida < 0.3 ? 'medio' : 'mal'}

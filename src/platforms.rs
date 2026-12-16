@@ -12,6 +12,8 @@ pub struct Kit {
     pub rtmp_port: u16,
     /// El estado del núcleo; nulo si no contesta.
     pub state: Value,
+    /// Lo que dice el bot; nulo si no está corriendo.
+    pub bot: Value,
 }
 
 impl Kit {
@@ -58,7 +60,7 @@ pub fn run(sh: &std::sync::Arc<Shared>) {
         }
         let state = kit::call("nucleo", "GET", "/api/state", &Value::Null).unwrap_or_default();
         let rtmp_port = state["port"].as_u64().unwrap_or(0) as u16;
-        *sh.kit.lock() = Kit { panel_port: panel_port().unwrap_or(0), rtmp_port, state };
+        *sh.kit.lock() = Kit { panel_port: panel_port().unwrap_or(0), rtmp_port, state, bot: kit::botcfg::bot_state().unwrap_or_default() };
 
         let on = sh.on_air.load(Relaxed) && p.settings.stream.via_kit;
         let s = &p.settings;

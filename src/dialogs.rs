@@ -62,6 +62,12 @@ pub struct Lists {
 }
 
 impl App {
+    /// Una sección de Ajustes, por su nombre.
+    pub fn open_section(&mut self, name: &'static str) {
+        self.page_url = SECTIONS.iter().find(|s| s.0 == name).map_or("", |s| s.1).into();
+        self.open(Dialog::Settings(name));
+    }
+
     /// Abre el lugar donde está una página del panel: su sección de Ajustes, su ventanita o su pestaña.
     pub fn open_page(&mut self, url: &str) {
         let path = url.split('#').next().unwrap_or(url);
