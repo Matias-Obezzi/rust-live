@@ -1,4 +1,4 @@
-//! Lo que el estudio sabe de Stream Kit: sigue el estado del núcleo y le cuenta qué está pasando acá.
+//! Lo que el estudio sabe de lo que sale en vivo: sigue el estado del núcleo y le cuenta qué está pasando acá.
 use crate::{Shared, kit};
 use serde_json::{Value, json};
 use std::net::{SocketAddr, TcpStream};

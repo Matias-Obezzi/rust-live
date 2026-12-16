@@ -69,7 +69,7 @@ interface Ctx {
 
 const EstadoCtx = React.createContext<Ctx>({ caido: false, refrescar: () => {} })
 
-const SONIDO = 'streamkit.avisoSonido'
+const SONIDO = 'avisoSonido'
 export function sonidoActivado() {
   try {
     return localStorage.getItem(SONIDO) !== '0'

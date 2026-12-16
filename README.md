@@ -27,13 +27,13 @@ Para armar la carpeta que anda en cualquier PC (pide Rust y Node):
 
 Queda en `dist\rust-obs`: un solo `rust-obs.exe`. Tus escenas, las sesiones y los registros se guardan en `%USERPROFILE%\.rust-obs`.
 
-## Venir de OBS o de Stream Kit
+## Traer lo que ya tenías
 
 **OBS**: en Ajustes → General, «Traer escenas de OBS…» y elegí la colección. Vienen escenas, grupos, fuentes, filtros, audio y transición; lo
 que no existe acá (plugins, un segundo lienzo vertical) queda en la lista «Para revisar». A OBS no se le cambia nada y Ctrl+Z lo deshace.
 
-**Stream Kit**: cerralo y, en Ajustes → General, tocá «Traer los datos de Stream Kit…» y elegí su carpeta `datos`.
-No abras los dos a la vez: compartirían las mismas sesiones de Twitch y Kick.
+**Plataformas, cuentas y pantallas de otra carpeta**: en Ajustes → General, tocá «Traer datos de otra carpeta…» y elegí la que tiene adentro `config.json`.
+Si el programa de donde vienen sigue abierto, cerralo: compartirían las mismas sesiones de Twitch y Kick.
 
 ## Si algo se cae
 
@@ -77,8 +77,8 @@ o tomarla como trampa.
 ## Cómo está hecho
 
 `engine.rs` compone en Direct3D 11 (`shaders.hlsl`, `filters.rs`), `audio.rs` mezcla con WASAPI (`dsp.rs`, `vst.rs`), `output.rs` manda a ffmpeg
-y `ui.rs`/`dialogs.rs` son la interfaz, con egui. `guardian.rs` levanta las partes y `kit/` es lo que sale en vivo (viene de [Stream Kit](https://github.com/Matias-Obezzi/stream-kit)):
-`core.rs` (delay y multistream), `panel.rs`, `bot.rs`. `stream-kit/` trae las páginas del panel (React) y las pantallas.
+y `ui.rs`/`dialogs.rs` son la interfaz, con egui. `guardian.rs` levanta las partes y `kit/` es lo que sale en vivo:
+`core.rs` (delay y multistream), `panel.rs`, `bot.rs`. `panel/` trae las páginas del panel (React) y las pantallas.
 Pruebas: `cargo test`.
 
-El diseño se inspira en [Midulive](https://github.com/midudev/midulive), sin usar su código. La parte que viene de Stream Kit es MIT (`stream-kit/LICENSE`).
+El diseño se inspira en [Midulive](https://github.com/midudev/midulive), sin usar su código.

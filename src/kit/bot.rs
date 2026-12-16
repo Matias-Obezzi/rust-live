@@ -772,7 +772,7 @@ impl Bot {
                 ws.send(p)?;
             }
             match health(heard.elapsed(), spoke.map(|s| s.elapsed())) {
-                Health::Ping => ws.send("PING :streamkit\r\n".into())?, // contesta enseguida; si no, se reconecta
+                Health::Ping => ws.send("PING :rustlive\r\n".into())?, // contesta enseguida; si no, se reconecta
                 Health::Dead(why) => return Err(why.into()),
                 Health::Fine => {}
             }
@@ -1191,7 +1191,7 @@ mod tests {
     use super::*;
 
     fn bot() -> Arc<Bot> {
-        let mut c: Value = serde_json::from_str(include_str!("../../stream-kit/recursos/ejemplos/bot/config.json")).unwrap();
+        let mut c: Value = serde_json::from_str(include_str!("../../panel/recursos/ejemplos/bot/config.json")).unwrap();
         (c["bot"], c["canal"], c["kick_bot"], c["kick_canal_slug"]) = ("tubot".into(), "tucanal".into(), "tubot".into(), "tucanal".into());
         Bot::new(c)
     }

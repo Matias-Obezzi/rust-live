@@ -19,8 +19,8 @@ mod model;
 mod obsws;
 mod output;
 mod panes;
+mod platforms;
 mod safe;
-mod streamkit;
 mod text;
 mod tray;
 mod ui;
@@ -75,7 +75,7 @@ pub struct Shared {
     /// Texturas del programa y de la vista previa, para abrir desde la interfaz.
     pub views: Mutex<[isize; 2]>,
     pub stats: Mutex<Stats>,
-    pub kit: Mutex<streamkit::Kit>,
+    pub kit: Mutex<platforms::Kit>,
     pub restart: Mutex<Vec<Id>>,
     pub screenshot: Mutex<Option<PathBuf>>,
     /// Fuente y filtro cuya ventana de VST hay que abrir.
@@ -194,7 +194,7 @@ fn studio() {
     let s = sh.clone();
     safe::keep("Vigía", move || watchdog(&s));
     agent::serve(&sh);
-    let each: [(&str, fn(&Arc<Shared>)); 5] = [("Ícono de la bandeja", tray::run), ("Motor de video", engine::run), ("Audio", audio::run), ("obs-websocket", obsws::run), ("Estado de las plataformas", streamkit::run)];
+    let each: [(&str, fn(&Arc<Shared>)); 5] = [("Ícono de la bandeja", tray::run), ("Motor de video", engine::run), ("Audio", audio::run), ("obs-websocket", obsws::run), ("Estado de las plataformas", platforms::run)];
     for (name, f) in each {
         let sh = sh.clone();
         safe::keep(name, move || f(&sh));

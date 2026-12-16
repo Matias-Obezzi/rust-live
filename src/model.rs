@@ -608,7 +608,7 @@ impl Default for Settings {
             record: RecordCfg::default(),
             kit: KitCfg::default(),
             monitor_device: String::new(),
-            // los de Stream Kit: Ctrl+Shift+F9 y F10
+            // del delay: Ctrl+Shift+F9 y F10
             hotkeys: vec![Hotkey { action: Action::Delay, keys: vec![0x11, 0x10, 0x78] }, Hotkey { action: Action::Live, keys: vec![0x11, 0x10, 0x79] }],
             replay_seconds: 30,
         }
@@ -618,7 +618,7 @@ impl Default for Settings {
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
 #[serde(default)]
 pub struct StreamCfg {
-    /// Por Stream Kit (delay y multistream), o directo a `url`.
+    /// Por el núcleo (delay y multistream), o directo a `url`.
     pub via_kit: bool,
     pub url: String,
     pub key: String,
@@ -670,7 +670,7 @@ impl Default for RecordCfg {
 #[serde(default)]
 pub struct KitCfg {
     pub enabled: bool,
-    /// Carpeta de datos de otra instalación de Stream Kit, para usar sus cuentas. Vacío: una propia.
+    /// Otra carpeta de datos, para usar sus cuentas. Vacío: una propia.
     pub data: String,
 }
 

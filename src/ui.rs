@@ -6,7 +6,7 @@ use crate::gpu::{FULL, Gpu, Srv};
 use crate::model::*;
 use crate::output::{self, Output};
 use crate::panes::{Layout, Pane};
-use crate::{Cmd, agent, Shared, dsp, kit, log, safe, streamkit, tray, win};
+use crate::{Cmd, agent, Shared, dsp, kit, log, platforms, safe, tray, win};
 use egui::{Align2, Color32, CursorIcon, DragAndDrop, FontFamily, FontId, Panel, Pos2, Rect, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -292,7 +292,7 @@ pub fn run(sh: Arc<Shared>, rx: Receiver<Cmd>) {
     sh.quit.store(true, Relaxed);
     let _ = std::fs::remove_file(notes());
     if app.streaming && app.p.settings.stream.via_kit {
-        streamkit::tell(&sh, false);
+        platforms::tell(&sh, false);
     }
     let closing = sh.outputs.lock().close_all();
     for h in closing {
@@ -702,7 +702,7 @@ impl App {
                 let (sh, via_kit) = (self.sh.clone(), self.p.settings.stream.via_kit);
                 std::thread::spawn(move || {
                     if via_kit {
-                        streamkit::tell(&sh, false); // primero el aviso: si no, el núcleo lo toma por una caída
+                        platforms::tell(&sh, false); // primero el aviso: si no, el núcleo lo toma por una caída
                     }
                     sh.outputs.lock().close(s);
                 });
@@ -817,7 +817,7 @@ impl App {
         .map(|_| json!({ "listo": true }))
     }
 
-    /// Un pedido al núcleo de Stream Kit, sin frenar la ventana.
+    /// Un pedido al núcleo, sin frenar la ventana.
     pub fn kit(&self, path: &'static str, body: Value) {
         let sh = self.sh.clone();
         std::thread::spawn(move || {

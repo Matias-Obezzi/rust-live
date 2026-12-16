@@ -412,7 +412,7 @@ impl Core {
                 std::thread::sleep(Duration::from_secs(5));
                 continue;
             }
-            // el de siempre, salvo que lo tenga otro programa (por ejemplo, otro Stream Kit abierto)
+            // el de siempre, salvo que lo tenga otro programa (por ejemplo, otro Rust Live abierto)
             let port = win::free_port(first);
             let child = tool("ffmpeg")
                 .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-listen", "1", "-i", &format!("rtmp://127.0.0.1:{port}/live/stream")])

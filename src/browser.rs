@@ -408,7 +408,7 @@ impl Dock {
     pub fn url(&self) -> &str {
         &self.url
     }
-    /// Vuelve a cargar la página: por ejemplo, cuando Stream Kit recién terminó de arrancar.
+    /// Vuelve a cargar la página: por ejemplo, cuando el panel recién terminó de arrancar.
     pub fn reload(&mut self) {
         self.url.clear();
     }

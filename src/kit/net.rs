@@ -60,7 +60,7 @@ pub fn fetch(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u
         ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(15)))
             .http_status_as_error(false)
-            .user_agent("StreamKit")
+            .user_agent("RustLive")
             .tls_config(tls)
             .build()
             .into()
@@ -113,7 +113,7 @@ impl Ws {
     pub fn connect(url: &str, origin: Option<&str>, tick: u64) -> Net<Ws> {
         let url = real(url);
         let mut q = url.as_str().into_client_request().map_err(|e| e.to_string())?;
-        q.headers_mut().insert("User-Agent", "StreamKit".parse().unwrap());
+        q.headers_mut().insert("User-Agent", "RustLive".parse().unwrap());
         if let Some(o) = origin {
             q.headers_mut().insert("Origin", o.parse().map_err(|_| "origen inválido")?);
         }

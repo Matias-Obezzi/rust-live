@@ -1,4 +1,4 @@
-//! Stream Kit: delay, multistream, bot, chat, pantallas y título. Cada parte corre en su proceso (el mismo .exe con otra
+//! Lo que sale en vivo: delay, multistream, bot, chat, pantallas y título. Cada parte corre en su proceso (el mismo .exe con otra
 //! opción, ver guardian.rs) y se hablan por HTTP local: cada una publica su puerto y una clave en su archivo `<parte>.json`.
 pub mod accounts;
 pub mod bot;
@@ -28,26 +28,45 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
-/// Las páginas: el panel armado (`npm run build` en stream-kit/ui) y las pantallas para la fuente de navegador.
-pub static WEB: Dir = include_dir!("$CARGO_MANIFEST_DIR/stream-kit/web");
-pub static DECK: Dir = include_dir!("$CARGO_MANIFEST_DIR/stream-kit/recursos/streamdock");
+/// Las páginas: el panel armado (`npm run build` en panel/ui) y las pantallas para la fuente de navegador.
+pub static WEB: Dir = include_dir!("$CARGO_MANIFEST_DIR/panel/web");
+pub static DECK: Dir = include_dir!("$CARGO_MANIFEST_DIR/panel/recursos/streamdock");
 pub const GUIDE: &str = include_str!("../../llms.txt");
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub type Res<T> = Result<T, String>;
 
-/// Donde están la config, las cuentas y los videos. Mismos archivos que usa Stream Kit.
+/// Donde están la config, las cuentas y los videos.
 pub fn dir() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
         let d = match model::load().settings.kit.data.trim() {
-            "" => model::data_dir().join("stream-kit"),
+            "" => home(&model::data_dir()),
             d => d.into(),
         };
         let _ = std::fs::create_dir_all(d.join("bot"));
         d
     })
 }
+
+/// La carpeta de siempre, salvo que haya quedado la de antes de renombrarla.
+fn home(data: &Path) -> PathBuf {
+    let (new, old) = (data.join("plataformas"), data.join(OLD));
+    if old.exists() && !new.exists() { old } else { new }
+}
+
+/// Le pone a la carpeta su nombre de ahora. La llama el guardián antes de abrir las partes: así todas usan la misma. Si no se
+/// puede (algo la está usando), se sigue con la de antes y se prueba la próxima vez.
+// shortcut: se puede borrar, con OLD, cuando nadie venga de una versión anterior a diciembre de 2026
+pub fn move_home(data: &Path) {
+    let old = home(data);
+    if old.ends_with(OLD)
+        && let Err(e) = std::fs::rename(&old, data.join("plataformas"))
+    {
+        crate::log(&format!("La carpeta {} sigue con el nombre de antes: {e}", old.display()));
+    }
+}
+const OLD: &str = "stream-kit";
 
 pub fn now() -> f64 {
     SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0., |d| d.as_secs_f64())
@@ -92,8 +111,8 @@ pub fn config(name: &str) -> Res<Value> {
     let p = dir().join(name);
     if !p.exists() {
         let example = match name {
-            "config.json" => include_str!("../../stream-kit/recursos/ejemplos/config.json"),
-            _ => include_str!("../../stream-kit/recursos/ejemplos/bot/config.json"),
+            "config.json" => include_str!("../../panel/recursos/ejemplos/config.json"),
+            _ => include_str!("../../panel/recursos/ejemplos/bot/config.json"),
         };
         std::fs::write(&p, example).map_err(|e| format!("No se pudo crear {}: {e}", p.display()))?;
     }
@@ -169,10 +188,10 @@ pub fn leave_soon(code: i32) {
     });
 }
 
-/// Trae los datos de otra instalación de Stream Kit: config, cuentas, pantallas, imágenes y videos.
+/// Trae los datos de otra carpeta: config, cuentas, pantallas, imágenes y videos.
 pub fn import(from: &Path) -> Res<()> {
     if !from.join("config.json").exists() {
-        return Err("Esa no es la carpeta de datos de Stream Kit: adentro tiene que estar config.json.".into());
+        return Err("Esa no es una carpeta de datos: adentro tiene que estar config.json.".into());
     }
     let same = |a: &Path, b: &Path| matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b);
     if same(from, dir()) {
@@ -208,6 +227,24 @@ mod tests {
     use super::*;
     /// Para las pruebas que escriben las mismas configs.
     pub static ALONE: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn the_old_folder_is_renamed_once() {
+        let d = std::env::temp_dir().join(format!("rust-live-{}", short_id()));
+        let write = |f: &str, t: &str| {
+            std::fs::create_dir_all(d.join(f)).unwrap();
+            std::fs::write(d.join(f).join("config.json"), t).unwrap();
+        };
+        assert!(home(&d).ends_with("plataformas")); // instalación nueva
+        write(OLD, "mio");
+        assert!(home(&d).ends_with(OLD));
+        move_home(&d);
+        assert!(home(&d).ends_with("plataformas") && !d.join(OLD).exists());
+        write(OLD, "otro"); // aparece de nuevo: no pisa lo que ya está
+        move_home(&d);
+        assert_eq!(std::fs::read_to_string(home(&d).join("config.json")).unwrap(), "mio");
+        std::fs::remove_dir_all(d).unwrap();
+    }
 
     #[test]
     fn parts_talk_only_with_the_key() {

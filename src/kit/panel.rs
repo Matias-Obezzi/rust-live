@@ -1,4 +1,4 @@
-//! La web de Stream Kit (http://127.0.0.1:8080): panel, chat, título, pantallas y MCP. Lo que toca el delay (estado, activar,
+//! La web del panel (http://127.0.0.1:8080): panel, chat, título, pantallas y MCP. Lo que toca el delay (estado, activar,
 //! destinos, vistas previas) se lo pide al núcleo, que corre en otro proceso: si esto se cae, el stream sigue.
 use super::core::same_secret;
 use super::http::{self, Reply, Request, unquote};

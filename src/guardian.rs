@@ -1,4 +1,4 @@
-//! Proceso guardián: abre el estudio y las partes de Stream Kit, cada una en su proceso, y levanta la que se caiga. Casi no
+//! Proceso guardián: abre el estudio y las partes de lo que sale en vivo, cada una en su proceso, y levanta la que se caiga. Casi no
 //! hace nada, así no tiene de qué caerse; si igual se cae, el estudio abre otro, que adopta lo que sigue andando.
 use crate::kit::{self, read_json, write_json};
 use crate::win::{self, Process};
@@ -98,6 +98,9 @@ fn kit_enabled() -> Option<bool> {
 pub fn main(adopt: Option<u32>) {
     if !win::only_instance() {
         return;
+    }
+    if adopt.is_none() {
+        kit::move_home(&crate::model::data_dir());
     }
     let notes = kit::dir().join("servicios.json");
     let mut studio = Part::new("--estudio", "estudio");

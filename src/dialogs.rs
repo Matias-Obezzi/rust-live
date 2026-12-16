@@ -452,14 +452,14 @@ impl App {
                     ui.checkbox(&mut s.kit.enabled, "Prendido");
                     field(ui, "Carpeta de datos (vacía: una propia)", |ui| ui.horizontal(|ui| path_box(ui, "datos", &mut s.kit.data, Picker::Folder, ui.available_width() - 100.)));
                     ui.add_space(4.);
-                    ui.colored_label(DIM, "¿Venís de Stream Kit? Copiá sus cuentas, plataformas, pantallas y videos: elegí su carpeta «datos».");
-                    if action(ui, "Traer los datos de Stream Kit…").clicked() {
+                    ui.colored_label(DIM, "¿Ya tenías todo armado en otra carpeta? Copiá sus cuentas, plataformas, pantallas y videos: elegí la que tiene adentro config.json.");
+                    if action(ui, "Traer datos de otra carpeta…").clicked() {
                         let sh = self.sh.clone();
                         std::thread::spawn(move || {
-                            let Some(dir) = rfd::FileDialog::new().set_title("Carpeta «datos» de Stream Kit").pick_folder() else { return };
+                            let Some(dir) = rfd::FileDialog::new().set_title("Carpeta con los datos").pick_folder() else { return };
                             let r = kit::call("nucleo", "POST", "/nucleo/importar", &serde_json::json!({ "carpeta": dir }));
                             sh.send(match r {
-                                Ok(_) => crate::Cmd::Info("Datos traídos. Cerrá Stream Kit: con la misma cuenta de Kick en los dos, uno desconecta al otro.".into()),
+                                Ok(_) => crate::Cmd::Info("Datos traídos. Si el programa de donde vienen sigue abierto, cerralo: con la misma cuenta de Kick en los dos, uno desconecta al otro.".into()),
                                 Err(e) => crate::Cmd::Error(format!("No se pudieron traer los datos: {e}")),
                             });
                         });

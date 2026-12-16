@@ -1,4 +1,4 @@
-//! Servidor compatible con obs-websocket 5: por acá Stream Kit sabe en qué escena estás, y funcionan los botones de
+//! Servidor compatible con obs-websocket 5: por acá funcionan los botones de
 //! Stream Deck y otras apps hechas para OBS.
 use crate::model::*;
 use crate::{Cmd, Shared, dsp};

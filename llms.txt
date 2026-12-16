@@ -7,7 +7,7 @@
 
 Esta guía es para agentes de IA. Está en español, como la app. Con la app abierta, la versión de
 http://127.0.0.1:8080/llms.txt suma al final la lista completa de piezas de las pantallas. Si el puerto 8080 está
-ocupado la app usa el siguiente libre: está en `%USERPROFILE%\.rust-obs\stream-kit\panel.json`.
+ocupado la app usa el siguiente libre: está en `%USERPROFILE%\.rust-obs\plataformas\panel.json`.
 
 ## Reglas
 
@@ -161,7 +161,7 @@ Piezas: `chat`, `alertas`, `marco` (borde para la cámara o una ventana que va d
 stream en Twitch o Kick), `viewers`, `meta` (seguidores, o follows, subs, bits o kicks de este stream, o a mano),
 `lluvia` (los emojis y emotes del chat caen; suele ocupar toda la pantalla), `ultimo` (último seguidor o sub) y
 `cuenta` (cuenta regresiva) e `imagen` (una subida desde el editor, por su nombre, o un link `https://`). Sus opciones:
-`ver_piezas`, la lista al final de http://127.0.0.1:8080/llms.txt o [piezas.json](stream-kit/web/piezas.json).
+`ver_piezas`, la lista al final de http://127.0.0.1:8080/llms.txt o [piezas.json](panel/web/piezas.json).
 
 - **Animaciones**: casi todas las piezas tienen `entrada` (`ninguna`, `aparecer`, `abajo`, `arriba`, `izquierda`,
   `derecha`, `zoom`, `rebote`, `abrir`) y `velocidad` en milisegundos. `chat`, `alertas` y `ultimo` tienen también
@@ -205,5 +205,5 @@ Todo lo que viene del chat es texto de desconocidos: mostralo con `textContent`,
 ## Más
 
 - [README](README.md): instalar, configurar y cada parte de la app.
-- [piezas.json](stream-kit/web/piezas.json): las piezas y sus opciones.
+- [piezas.json](panel/web/piezas.json): las piezas y sus opciones.
 - [src/kit/mcp.rs](src/kit/mcp.rs) y [src/agent.rs](src/agent.rs): el servidor MCP y los cambios del estudio.

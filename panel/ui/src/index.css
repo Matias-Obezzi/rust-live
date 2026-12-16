@@ -191,7 +191,7 @@
     scroll-behavior: auto !important;
     }
 }
-/* Stream Kit: estados del stream y series de los gráficos */
+/* Estados del stream y series de los gráficos */
 @theme inline {
     --color-exito: var(--exito);
     --color-exito-foreground: var(--exito-foreground);
