@@ -17,6 +17,7 @@ mod guardian;
 mod guide;
 mod kit;
 mod model;
+mod nvenc;
 mod obsws;
 mod output;
 mod panes;

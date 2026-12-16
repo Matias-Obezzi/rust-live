@@ -36,6 +36,14 @@ impl Tex {
     }
 }
 
+/// Un cuadro para el codificador de la placa: sus dos planos, en una sola textura.
+pub struct Nv12 {
+    pub tex: ID3D11Texture2D,
+    pub planes: [ID3D11RenderTargetView; 2],
+    pub w: u32,
+    pub h: u32,
+}
+
 pub struct Gpu {
     pub dev: ID3D11Device,
     pub ctx: ID3D11DeviceContext,
@@ -146,6 +154,36 @@ impl Gpu {
             self.dev.CreateRenderTargetView(&tex, None, Some(&mut rtv))?;
             Ok(Tex { srv: self.srv(&tex)?, tex, rtv, w, h })
         }
+    }
+
+    pub fn nv12(&self, w: u32, h: u32) -> Result<Nv12> {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_NV12,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+            ..Default::default()
+        };
+        unsafe {
+            let mut tex = None;
+            self.dev.CreateTexture2D(&desc, None, Some(&mut tex))?;
+            let tex = tex.unwrap();
+            let plane = |format| {
+                let d = D3D11_RENDER_TARGET_VIEW_DESC { Format: format, ViewDimension: D3D11_RTV_DIMENSION_TEXTURE2D, ..Default::default() };
+                let mut v = None;
+                self.dev.CreateRenderTargetView(&tex, Some(&d), Some(&mut v)).map(|_| v.unwrap())
+            };
+            Ok(Nv12 { planes: [plane(DXGI_FORMAT_R8_UNORM)?, plane(DXGI_FORMAT_R8G8_UNORM)?], tex, w, h })
+        }
+    }
+
+    pub fn nvidia(&self) -> bool {
+        let desc = self.dev.cast::<IDXGIDevice>().and_then(|d| unsafe { d.GetAdapter()?.GetDesc() });
+        desc.is_ok_and(|d| d.VendorId == 0x10DE)
     }
 
     pub fn srv(&self, tex: &ID3D11Texture2D) -> Result<Srv> {

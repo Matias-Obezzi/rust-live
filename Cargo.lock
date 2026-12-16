@@ -1302,6 +1302,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "libloading"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1832accd5a4ca2795ace4d05d15c4039be15b62d3b950eff99746a990e3cc10"
+dependencies = [
+ "cfg-if",
+ "windows-link 0.2.1",
+]
+
+[[package]]
 name = "libredox"
 version = "0.1.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1365,6 +1375,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6b0ca1155a9ecc25aa12e8313a119f32edf0255fea2f44839c4ac0a12b2ac157"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "mini-cuda"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "21cb6faf1bbca050b34a3459c233c8dfef509587e60b4367e111cb8b51b5e1a2"
+dependencies = [
+ "libloading 0.9.1",
+ "log",
+ "smallvec",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "mini-nvcodec"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "358bc0f8e8e6f75a500e0f9eae3df6dd9a8230405eb4d69d44df7e1cd7e75c2d"
+dependencies = [
+ "libloading 0.9.1",
+ "log",
+ "mini-cuda",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2236,6 +2270,7 @@ dependencies = [
  "egui-winit",
  "image",
  "include_dir",
+ "mini-nvcodec",
  "native-tls",
  "nnnoiseless",
  "parking_lot",

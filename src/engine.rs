@@ -4,11 +4,12 @@ use crate::browser::Page;
 use crate::capture::{self, Capture};
 use crate::game::{Game, Hook};
 use crate::filters::{FxState, load_image};
-use crate::gpu::{FULL, Gpu, RGBA, Srv, Tex, region};
+use crate::gpu::{FULL, Gpu, Nv12, RGBA, Srv, Tex, region};
 use crate::model::*;
+use crate::output::Frame;
 use crate::text::Painter;
 use crate::video::Video;
-use crate::{Shared, safe, win};
+use crate::{Shared, nvenc, safe, win};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -358,6 +359,8 @@ struct Encode {
     planes: Option<(Tex, Tex)>,
     slots: Vec<Slot>,
     next: usize,
+    /// Cuadros que se quedan en la placa. Se usan de nuevo cuando ningún codificador los tiene.
+    pool: Vec<Arc<Nv12>>,
 }
 
 pub struct Engine {
@@ -381,6 +384,7 @@ pub struct Engine {
 impl Engine {
     pub fn new() -> Result<Engine> {
         let gpu = Gpu::new()?;
+        nvenc::HERE.store(gpu.nvidia(), Relaxed);
         let _ = unsafe { gpu.dev.cast::<IDXGIDevice>()?.SetGPUThreadPriority(7) }; // adentro del programa, antes que la ventana
         Ok(Engine {
             gpu,
@@ -608,9 +612,10 @@ impl Engine {
         Ok(out)
     }
 
-    /// Pasa el programa a NV12 y entrega a las salidas el cuadro de hace dos vueltas.
+    /// Pasa el programa a NV12 y lo entrega a las salidas: en la placa, el de ahora; por memoria, el de hace tres vueltas.
     fn send(&mut self, sh: &Shared, s: &Settings, program: &Tex, times: u32) -> Result<()> {
-        if !sh.outputs.lock().any() {
+        let (on_gpu, in_memory) = sh.outputs.lock().wants();
+        if !on_gpu && !in_memory {
             self.encode = Encode::default();
             return Ok(());
         }
@@ -619,7 +624,6 @@ impl Engine {
         let e = &mut self.encode;
         if e.size != (w, h) {
             *e = Encode { size: (w, h), ..Default::default() };
-            e.planes = Some((g.texture(w, h, DXGI_FORMAT_R8_UNORM, None)?, g.texture(w / 2, h / 2, DXGI_FORMAT_R8G8_UNORM, None)?));
             if (program.w, program.h) != (w, h) {
                 e.scaled = Some(g.texture(w, h, RGBA, None)?);
             }
@@ -631,6 +635,27 @@ impl Engine {
             }
             None => program,
         };
+        if on_gpu {
+            let i = match e.pool.iter().position(|t| Arc::strong_count(t) == 1) {
+                Some(i) => i,
+                None => {
+                    e.pool.push(Arc::new(g.nv12(w, h)?));
+                    e.pool.len() - 1
+                }
+            };
+            let (t, inputs) = (e.pool[i].clone(), [Some(src.srv.clone())]);
+            g.draw_to(&t.planes[0], [0., 0., w as f32, h as f32], "ps_y", &inputs, &[], &FULL, None);
+            g.draw_to(&t.planes[1], [0., 0., (w / 2) as f32, (h / 2) as f32], "ps_uv", &inputs, &[], &FULL, None);
+            sh.outputs.lock().video(&Frame::Gpu(t), times);
+        }
+        if !in_memory {
+            (e.planes, e.next) = (None, 0);
+            e.slots.clear();
+            return Ok(());
+        }
+        if e.planes.is_none() {
+            e.planes = Some((g.texture(w, h, DXGI_FORMAT_R8_UNORM, None)?, g.texture(w / 2, h / 2, DXGI_FORMAT_R8G8_UNORM, None)?));
+        }
         let (y, uv) = e.planes.as_ref().unwrap();
         g.draw(y, "ps_y", &[Some(src.srv.clone())], &[], &FULL, None);
         g.draw(uv, "ps_uv", &[Some(src.srv.clone())], &[], &FULL, None);
@@ -644,7 +669,7 @@ impl Engine {
             px.reserve_exact((w * h * 3 / 2) as usize);
             g.read(&slot.y, w as usize, h as usize, px)?;
             g.read(&slot.uv, w as usize, h as usize / 2, px)?;
-            sh.outputs.lock().video(&f, slot.times);
+            sh.outputs.lock().video(&Frame::Memory(f.clone()), slot.times);
             if e.spare.len() < 4 {
                 e.spare.push(f);
             }

@@ -1,6 +1,9 @@
-//! Salidas: transmisión, grabación y repetición. Cada una es un ffmpeg que recibe el video crudo (NV12) y sus pistas.
+//! Salidas: transmisión, grabación y repetición. Cada una es un ffmpeg que recibe el video y sus pistas. Con NVIDIA el video
+//! llega ya codificado y ffmpeg solo arma el archivo o el envío; si no, le llega crudo (NV12) y lo codifica él.
 use crate::audio::Mix;
+use crate::gpu::Nv12;
 use crate::model::*;
+use crate::nvenc::{self, Rate};
 use crate::win::{self, NO_WINDOW};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -9,11 +12,16 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, TrySendError, channel, sync_channel};
 use parking_lot::Mutex;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-pub type Frame = Arc<Vec<u8>>;
+#[derive(Clone)]
+pub enum Frame {
+    Memory(Arc<Vec<u8>>),
+    Gpu(Arc<Nv12>),
+}
 
 /// Otro ffmpeg, elegido en la config de Rust Live.
 pub static FFMPEG: OnceLock<PathBuf> = OnceLock::new();
@@ -57,22 +65,29 @@ fn codec(e: Encoder) -> &'static str {
     }
 }
 
-enum Rate {
-    Cbr(u32),
-    Quality(u32),
+/// Con qué se codifica: bitrate fijo para transmitir, calidad constante para grabar.
+type Video = (Encoder, Rate);
+
+/// Si la placa codifica sola, cómo. AV1 no entra en MPEG-TS: lo sigue haciendo ffmpeg.
+fn direct((e, rate): Video, fps: u32) -> Option<nvenc::Config> {
+    let name = codec(e);
+    let ours = matches!(name, "h264_nvenc" | "hevc_nvenc") && nvenc::ready();
+    ours.then(|| nvenc::Config { hevc: name == "hevc_nvenc", rate, fps })
 }
 
-/// Opciones de video: bitrate fijo para transmitir, calidad constante para grabar. Un cuadro clave cada 2 s.
-fn video_args(e: Encoder, rate: Rate, fps: u32) -> Vec<String> {
+/// Las opciones para que codifique ffmpeg. Un cuadro clave cada 2 s.
+fn video_args((e, rate): Video, fps: u32) -> Vec<String> {
     let name = codec(e);
     let mut a: Vec<String> = vec!["-c:v".into(), name.into(), "-g".into(), (fps * 2).to_string()];
     let mut add = |s: &str| a.extend(s.split_whitespace().map(String::from));
+    // el video ya viene en BT.709 limitado: que quede escrito en el archivo
+    add("-color_range tv -colorspace bt709 -color_primaries bt709 -color_trc bt709");
     if name.ends_with("_nvenc") {
         add("-preset p5 -tune hq -bf 2");
     }
     match rate {
         Rate::Cbr(k) => {
-            add(&format!("-b:v {k}k -maxrate {k}k -bufsize {}k", k * 2));
+            add(&format!("-profile:v high -pix_fmt yuv420p -b:v {k}k -maxrate {k}k -bufsize {}k", k * 2));
             match name {
                 "libx264" => add("-preset veryfast -sc_threshold 0 -x264-params nal-hrd=cbr"),
                 "h264_qsv" => add("-preset faster"),
@@ -107,23 +122,30 @@ pub struct Output {
     /// Veces que hay que repetir el próximo cuadro para no perder la sincronía.
     owed: u32,
     rolling: bool,
-    /// Silencio al principio: el video llega acá tres cuadros después del audio de su mismo instante.
+    /// Silencio al principio: por memoria, el video llega acá tres cuadros después del audio de su mismo instante.
     lead: usize,
     pub started: Instant,
     pub stats: Arc<Mutex<Stats>>,
     pub path: PathBuf,
-    frame_bytes: usize,
+    size: (u32, u32),
+    /// El video lo codifica la placa, sin pasar por la memoria.
+    direct: bool,
     fps: u32,
     frames: u64,
 }
 
 impl Output {
-    fn start(s: &Settings, tracks: &[usize], rest: Vec<String>, path: PathBuf) -> Result<Output, String> {
+    fn start(s: &Settings, video: Video, tracks: &[usize], rest: Vec<String>, path: PathBuf) -> Result<Output, String> {
         let mut c = tool("ffmpeg");
         let size = format!("{}x{}", s.out_width, s.out_height);
-        c.args(["-y", "-hide_banner", "-loglevel", "error", "-progress", "pipe:1", "-stats_period", "1"])
-            .args(["-thread_queue_size", "64", "-probesize", "32", "-analyzeduration", "0", "-f", "rawvideo", "-pix_fmt", "nv12", "-s", &size])
-            .args(["-r", &s.fps.to_string(), "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-i", "pipe:0"]);
+        let direct = direct(video, s.fps);
+        c.args(["-y", "-hide_banner", "-loglevel", "error", "-progress", "pipe:1", "-stats_period", "1", "-thread_queue_size", "64"]);
+        if direct.is_some() {
+            c.args(["-analyzeduration", "500000", "-f", "mpegts", "-i", "pipe:0"]);
+        } else {
+            c.args(["-probesize", "32", "-analyzeduration", "0", "-f", "rawvideo", "-pix_fmt", "nv12", "-s", &size, "-r", &s.fps.to_string()])
+                .args(["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-i", "pipe:0"]);
+        }
         let mut audio = vec![];
         let mut sockets = vec![];
         for t in tracks {
@@ -139,8 +161,7 @@ impl Output {
         for i in 0..tracks.len() {
             c.args(["-map", &format!("{}:a", i + 1)]);
         }
-        // el video ya viene en BT.709 limitado: que quede escrito en el archivo
-        c.args(["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]).args(&rest);
+        c.args(if direct.is_some() { vec!["-c:v".into(), "copy".into()] } else { video_args(video, s.fps) }).args(&rest);
         c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         // si el estudio se cae, ffmpeg no se va con él: ve que se cerró la entrada y termina bien el archivo
         let mut child = c
@@ -153,7 +174,16 @@ impl Output {
         let (pipe, out, err) = (child.stdin.take().unwrap(), child.stdout.take().unwrap(), child.stderr.take().unwrap());
         let child = Arc::new(Mutex::new(child));
         let (vtx, vrx) = sync_channel(s.fps as usize / 2 + 1);
-        std::thread::spawn(move || write_video(pipe, vrx));
+        let (killer, st) = (child.clone(), stats.clone());
+        std::thread::spawn(move || {
+            let Some(cfg) = direct else { return write_video(pipe, vrx) };
+            if let Err(e) = encode_video(pipe, vrx, cfg) {
+                crate::log(&e);
+                // sin video no sirve seguir: al cortarse, la interfaz lo vuelve a abrir
+                let _ = killer.lock().kill();
+                st.lock().error = e;
+            }
+        });
         for (l, rx) in sockets {
             let child = child.clone();
             std::thread::spawn(move || write_audio(l, rx, &child));
@@ -175,8 +205,9 @@ impl Output {
                 st.lock().error = hide_key(&line);
             }
         });
-        let frame_bytes = (s.out_width * s.out_height * 3 / 2) as usize;
-        Ok(Output { child, video: Some(vtx), audio, owed: 0, rolling: false, lead: 3 * 48000 / s.fps as usize * 8, started: Instant::now(), stats, path, frame_bytes, fps: s.fps, frames: 0 })
+        let (direct, size) = (direct.is_some(), (s.out_width, s.out_height));
+        let lead = if direct { 0 } else { 3 * 48000 / s.fps as usize * 8 };
+        Ok(Output { child, video: Some(vtx), audio, owed: 0, rolling: false, lead, started: Instant::now(), stats, path, size, direct, fps: s.fps, frames: 0 })
     }
 
     pub fn stream(s: &Settings, kit_port: u16) -> Result<Output, String> {
@@ -192,15 +223,13 @@ impl Output {
         };
         // RTMP clásico es H.264: es lo que aceptan Rust Live y todas las plataformas
         let enc = if matches!(c.encoder, Encoder::NvHevc | Encoder::NvAv1) { Encoder::NvH264 } else { c.encoder };
-        let mut rest = video_args(enc, Rate::Cbr(c.kbps), s.fps);
-        rest.extend(["-profile:v", "high", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a"].map(String::from));
-        rest.push(format!("{}k", c.audio_kbps));
+        let mut rest = vec!["-c:a".into(), "aac".into(), "-b:a".into(), format!("{}k", c.audio_kbps)];
         rest.extend(["-flvflags", "no_duration_filesize", "-f", "flv", &url].map(String::from));
         let mut tracks = vec![c.track.clamp(1, 6) as usize - 1];
         if c.vod {
             tracks.push(c.vod_track.clamp(1, 6) as usize - 1);
         }
-        Output::start(s, &tracks, rest, PathBuf::new())
+        Output::start(s, (enc, Rate::Cbr(c.kbps)), &tracks, rest, PathBuf::new())
     }
 
     pub fn record(s: &Settings) -> Result<Output, String> {
@@ -209,8 +238,7 @@ impl Output {
         let path = r.dir.join(format!("{}.{}", stamp(), r.container.label()));
         let flv = r.container == Container::Flv;
         let enc = if flv && matches!(r.encoder, Encoder::NvHevc | Encoder::NvAv1) { Encoder::NvH264 } else { r.encoder };
-        let mut rest = video_args(enc, Rate::Quality(r.quality), s.fps);
-        rest.extend(["-c:a".into(), "aac".into(), "-b:a".into(), format!("{}k", r.audio_kbps)]);
+        let mut rest = vec!["-c:a".into(), "aac".into(), "-b:a".into(), format!("{}k", r.audio_kbps)];
         if matches!(r.container, Container::Mp4 | Container::Mov) {
             // fragmentado: se puede ver aunque se corte la luz en medio de la grabación
             rest.extend(["-movflags", "+frag_keyframe+empty_moov+default_base_moof"].map(String::from));
@@ -220,7 +248,7 @@ impl Output {
         if tracks.is_empty() || flv {
             tracks = vec![tracks.first().copied().unwrap_or(0)];
         }
-        Output::start(s, &tracks, rest, path)
+        Output::start(s, (enc, Rate::Quality(r.quality)), &tracks, rest, path)
     }
 
     /// Graba de a 2 segundos en un anillo de archivos; guardar la repetición es unir los últimos.
@@ -229,21 +257,26 @@ impl Output {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let enc = if matches!(s.record.encoder, Encoder::NvAv1) { Encoder::NvH264 } else { s.record.encoder }; // MPEG-TS no lleva AV1
-        let mut rest = video_args(enc, Rate::Quality(s.record.quality), s.fps);
         let keep = s.replay_seconds.div_ceil(2).max(1);
         let wrap = (keep + 3).to_string(); // de sobra, para no unir uno que se está pisando
         let keep = keep.to_string();
-        rest.extend(["-c:a", "aac", "-b:a", "192k", "-f", "segment", "-segment_time", "2", "-segment_format", "mpegts"].map(String::from));
+        let mut rest = ["-c:a", "aac", "-b:a", "192k", "-f", "segment", "-segment_time", "2", "-segment_format", "mpegts"].map(String::from).to_vec();
         rest.extend(["-segment_wrap", &wrap, "-reset_timestamps", "1", "-segment_list_type", "flat", "-segment_list_size", &keep].map(String::from));
         rest.extend(["-segment_list".into(), dir.join("cerrados.txt").to_string_lossy().into_owned()]);
         rest.push(dir.join("%03d.ts").to_string_lossy().into_owned());
-        Output::start(s, &[0], rest, dir)
+        Output::start(s, (enc, Rate::Quality(s.record.quality)), &[0], rest, dir)
     }
 
     /// `times`: cuántos cuadros dura en la salida (más de 1 si el motor se atrasó).
     fn video(&mut self, f: &Frame, times: u32) {
-        if f.len() != self.frame_bytes {
-            return; // cambió la resolución de salida: esta salida sigue con la suya hasta que se corte
+        // si cambió la resolución de salida, esta sigue con la suya hasta que se corte
+        let (w, h) = self.size;
+        let mine = match f {
+            Frame::Memory(px) => !self.direct && px.len() == (w * h * 3 / 2) as usize,
+            Frame::Gpu(t) => self.direct && (t.w, t.h) == (w, h),
+        };
+        if !mine {
+            return;
         }
         self.rolling = true;
         self.owed += times;
@@ -294,12 +327,29 @@ impl Output {
 
 fn write_video(mut pipe: ChildStdin, rx: Receiver<(Frame, u32)>) {
     for (f, times) in rx {
+        let Frame::Memory(px) = f else { continue };
         for _ in 0..times {
-            if pipe.write_all(&f).is_err() {
+            if pipe.write_all(&px).is_err() {
                 return;
             }
         }
     }
+}
+
+fn encode_video(mut pipe: ChildStdin, rx: Receiver<(Frame, u32)>, cfg: nvenc::Config) -> Result<(), String> {
+    let mut session = None;
+    for (f, times) in rx {
+        let Frame::Gpu(t) = f else { continue };
+        let s = match &mut session {
+            Some(s) => s,
+            // si no abre, la próxima va por memoria
+            None => session.insert(nvenc::Session::open(&t, cfg).inspect_err(|_| nvenc::HERE.store(false, Relaxed))?),
+        };
+        for _ in 0..times {
+            s.push(&t, &mut pipe)?;
+        }
+    }
+    session.map_or(Ok(()), |s| s.finish(&mut pipe))
 }
 
 fn write_audio(l: TcpListener, rx: Receiver<Vec<u8>>, child: &Mutex<Child>) {
@@ -378,6 +428,12 @@ pub struct Outputs {
 impl Outputs {
     pub fn any(&self) -> bool {
         self.stream.is_some() || self.record.is_some() || self.replay.is_some()
+    }
+    /// Si alguna quiere el video en la placa, y si alguna lo quiere por memoria.
+    pub fn wants(&self) -> (bool, bool) {
+        let all = [&self.stream, &self.record, &self.replay];
+        let has = |direct| all.iter().any(|o| o.as_ref().is_some_and(|o| o.direct == direct));
+        (has(true), has(false))
     }
     fn each(&mut self) -> impl Iterator<Item = &mut Output> {
         let record = if self.paused { None } else { self.record.as_mut() };
