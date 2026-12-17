@@ -75,7 +75,8 @@ Cámara virtual, filtros de NVIDIA Broadcast, Speex, VST 3, interactuar con una 
 
 **Captura de ventana o juego** alcanza para casi todo. **Captura de juego (con OBS)** es para los que corren en pantalla completa exclusiva: mete en
 el juego el gancho de OBS, usado desde donde está instalado. Muestra el juego sin el cursor. En los que tienen anticheat usá la primera: pueden bloquear la otra
-o tomarla como trampa.
+o tomarla como trampa. Si otro programa ya está capturando el juego con ese gancho, usa la misma imagen.
+Sin transmitir ni grabar, suelta el juego mientras jugás: en la vista previa queda la última imagen.
 
 ## Cómo está hecho
 
