@@ -3,14 +3,19 @@ use crate::audio::Feed;
 use crate::gpu::{BGRA, Gpu, RGBA, Tex};
 use crate::output::tool;
 use std::collections::VecDeque;
+use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::net::TcpListener;
+use std::os::windows::io::FromRawHandle;
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use parking_lot::Mutex;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_INBOUND};
+use windows::Win32::System::Pipes::{CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS};
+use windows::core::HSTRING;
 
 #[derive(Default)]
 struct Inbox {
@@ -62,6 +67,8 @@ pub struct Info {
     alpha: bool,
     mono: bool,
     codec: String,
+    /// Una cámara que ya entrega lo que se necesita: se pasa tal cual, que gasta un tercio.
+    raw: bool,
 }
 
 /// Qué trae un archivo o una URL.
@@ -81,13 +88,16 @@ fn probe(path: &str) -> Info {
         alpha: tagged || ["yuva", "rgba", "bgra", "argb", "abgr", "gbrap", "ya8", "ya16", "pal8"].iter().any(|a| fmt.starts_with(a)),
         mono: streams.iter().find(|s| s["codec_type"] == "audio").is_some_and(|s| s["channels"] == 1),
         codec: video.and_then(|v| v["codec_name"].as_str()).unwrap_or("").into(),
+        raw: false,
     }
 }
 
 impl Video {
-    /// Sin resolución elegida pregunta cuáles hay, y eso tarda: se llama desde un hilo aparte.
+    /// Pregunta qué resoluciones hay, y eso tarda: se llama desde un hilo aparte.
     pub fn camera(device: &str, mode: (u32, u32, u32), deinterlace: bool) -> Result<Video, String> {
-        let (w, h, fps) = if mode.0 > 0 { mode } else { best_mode(&camera_modes(device)) };
+        let lines = camera_lines(device);
+        let (w, h, fps) = if mode.0 > 0 { mode } else { best_mode(&modes_in(&lines)) };
+        let raw = !deinterlace && gives_raw(&lines, (w, h, fps));
         let mut input: Vec<String> = ["-f", "dshow", "-rtbufsize", "256M", "-fflags", "nobuffer"].map(String::from).into();
         if w > 0 && h > 0 {
             input.extend(["-video_size".into(), format!("{w}x{h}")]);
@@ -95,8 +105,11 @@ impl Video {
         if fps > 0 {
             input.extend(["-framerate".into(), fps.to_string()]);
         }
+        if raw {
+            input.extend(["-pixel_format", "yuyv422"].map(String::from));
+        }
         input.extend(["-i".into(), format!("video={device}")]);
-        Video::start(input, Info { video: true, audio: false, alpha: false, mono: false, codec: String::new() }, deinterlace, 1., false)
+        Video::start(input, Info { video: true, audio: false, alpha: false, mono: false, codec: String::new(), raw }, deinterlace, 1., false)
     }
 
     /// Bloquea mientras averigua qué trae el archivo: se llama desde un hilo aparte.
@@ -129,7 +142,7 @@ impl Video {
         let mut c = tool("ffmpeg");
         c.args(["-hide_banner", "-nostats", "-loglevel", "info"]).args(&input);
         // el driver de algunas cámaras (Insta360) escribe su registro en la salida de ffmpeg, y ahí corría la imagen: van por otro lado
-        let own = if paced { None } else { Some(TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?) };
+        let own = if paced { None } else { Some(named_pipe().map_err(|e| e.to_string())?) };
         if info.video {
             let mut vf = if deinterlace { "bwdif,".to_string() } else { String::new() };
             if speed != 1. {
@@ -143,14 +156,12 @@ impl Video {
                 "format=bgra"
             } else { "scale=trunc(iw/2)*2:trunc(ih/2)*2:out_color_matrix=bt709:out_range=tv,format=nv12"
             };
-            c.args(["-map", "0:v:0", "-vf", &vf]);
+            c.args(["-map", "0:v:0"]);
+            if info.raw { c.args(["-c:v", "copy"]) } else { c.args(["-vf", &vf]) };
             // con cuadros parejos, el número de cada uno dice su instante
             c.args(if paced { &["-fps_mode", "cfr", "-fpsmax", "120"][..] } else { &["-fps_mode", "passthrough"] });
-            let to = match &own {
-                Some(l) => format!("tcp://{}", l.local_addr().map_err(|e| e.to_string())?),
-                None => "pipe:1".into(),
-            };
-            c.args(["-f", "rawvideo", &to]);
+            // con -y no pregunta si ya existe, que sería abrirlo y cerrarlo
+            c.args(["-f", "rawvideo", "-y", own.as_ref().map_or("pipe:1", |o| &o.1)]);
         }
         let feed = Arc::new(Feed::default());
         let done = Arc::new(AtomicBool::new(false));
@@ -207,9 +218,9 @@ impl Video {
         std::thread::spawn(move || {
             if let Ok(Some(((w, h), fps))) = size.recv() {
                 (box_.lock().size, box_.lock().fps) = (Some((w, h)), fps);
-                // ffmpeg se conecta antes de decir el tamaño
-                let mut out: Box<dyn Read> = match (own.map(|l| l.accept()), out) {
-                    (Some(Ok((s, _))), _) => Box::new(s),
+                // ffmpeg abre el suyo antes de decir el tamaño
+                let mut out: Box<dyn Read> = match (own, out) {
+                    (Some((pipe, _)), _) => Box::new(pipe),
                     (_, Some(o)) => Box::new(o),
                     _ => return d.store(true, Relaxed),
                 };
@@ -334,13 +345,37 @@ pub fn cameras() -> Vec<String> {
     lines.iter().filter(|l| l.ends_with("(video)")).filter_map(|l| l.split('"').nth(1).map(String::from)).collect()
 }
 
+fn camera_lines(device: &str) -> Vec<String> {
+    dshow(&["-list_options", "true", "-i", &format!("video={device}")])
+}
+
 /// Resoluciones de una cámara: ancho, alto y los cuadros por segundo máximos.
 pub fn camera_modes(device: &str) -> Vec<(u32, u32, u32)> {
-    let lines = dshow(&["-list_options", "true", "-i", &format!("video={device}")]);
+    modes_in(&camera_lines(device))
+}
+
+fn modes_in(lines: &[String]) -> Vec<(u32, u32, u32)> {
     let mut modes: Vec<(u32, u32, u32)> = lines.iter().filter_map(|l| mode_in(l)).collect();
     modes.sort_by(|a, b| b.cmp(a));
     modes.dedup_by_key(|m| (m.0, m.1));
     modes
+}
+
+/// Si en esa resolución entrega YUYV sin comprimir. Con otro rango o matriz de color lo aclara entre paréntesis: hay que convertirlo.
+fn gives_raw(lines: &[String], mode: (u32, u32, u32)) -> bool {
+    lines.iter().any(|l| l.contains("pixel_format=yuyv422 ") && !l.contains('(') && mode_in(l).is_some_and(|m| m == mode || mode.2 == 0 && (m.0, m.1) == (mode.0, mode.1)))
+}
+
+/// Un caño propio para que ffmpeg escriba, y su nombre. Es bastante más barato que pasar los cuadros por la red.
+fn named_pipe() -> windows::core::Result<(File, String)> {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let name = format!(r"\\.\pipe\rust-live-{}-{}", std::process::id(), NEXT.fetch_add(1, Relaxed));
+    // de a un cliente, y solo de esta PC
+    let h = unsafe { CreateNamedPipeW(&HSTRING::from(&name), PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_REJECT_REMOTE_CLIENTS, 1, 0, 1 << 22, 0, None) };
+    if h.is_invalid() {
+        return Err(windows::core::Error::from_thread());
+    }
+    Ok((unsafe { File::from_raw_handle(h.0) }, name))
 }
 
 /// La mejor hasta 1080p: en 4K muchas cámaras no llegan a sus cuadros por segundo. Ceros: que decida la cámara.
@@ -387,5 +422,21 @@ mod tests {
         assert_eq!((size_in(l), fps_in(l)), (Some((1920, 1080)), Some(60.)));
         assert_eq!(mode_in("[dshow @ 0] vcodec=mjpeg  min s=1280x720 fps=5 max s=1280x720 fps=60.0002"), Some((1280, 720, 60)));
         assert_eq!(mode_in("[dshow @ 0] DirectShow video device options"), None);
+        let lines = [
+            "[dshow @ 0]   pixel_format=yuyv422  min s=1920x1080 fps=5 max s=1920x1080 fps=5",
+            "[dshow @ 0]   vcodec=mjpeg  min s=1920x1080 fps=30 max s=1920x1080 fps=30",
+            "[dshow @ 0]   pixel_format=yuyv422  min s=1280x720 fps=30 max s=1280x720 fps=30 (pc, bt709/bt709/unknown, center)",
+        ].map(String::from);
+        assert!(gives_raw(&lines, (1920, 1080, 5)) && !gives_raw(&lines, (1920, 1080, 30)) && !gives_raw(&lines, (1280, 720, 30)));
+    }
+
+    #[test]
+    fn ffmpeg_writes_to_our_pipe() {
+        let (mut pipe, name) = named_pipe().unwrap();
+        let mut c = tool("ffmpeg").args(["-loglevel", "error", "-f", "lavfi", "-i", "color=red:s=64x32:r=10:d=1", "-f", "rawvideo", "-pix_fmt", "yuyv422", "-y", &name]).spawn().unwrap();
+        c.wait().unwrap(); // entra todo en el caño: lo que escribió se lee igual, aunque ya se haya ido
+        let mut all = vec![];
+        let _ = pipe.read_to_end(&mut all);
+        assert_eq!(all.len(), 64 * 32 * 2 * 10);
     }
 }
