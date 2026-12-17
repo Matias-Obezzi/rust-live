@@ -50,6 +50,7 @@ type Slot = Arc<Mutex<Option<GraphicsCaptureItem>>>;
 enum Order {
     Open(u64, Kind, Slot),
     Reload(u64),
+    Show(u64, bool),
     Close(u64),
 }
 
@@ -57,6 +58,8 @@ enum Order {
 pub struct Page {
     id: u64,
     pub item: Slot,
+    /// Las páginas nacen a la vista.
+    pub shown: bool,
 }
 
 impl Page {
@@ -65,10 +68,16 @@ impl Page {
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let item = Slot::default();
         let _ = host().send(Order::Open(id, kind.clone(), item.clone()));
-        Page { id, item }
+        Page { id, item, shown: true }
     }
     pub fn reload(&self) {
         let _ = host().send(Order::Reload(self.id));
+    }
+    /// Escondida sigue andando, pero no se dibuja.
+    pub fn show(&mut self, on: bool) {
+        if std::mem::replace(&mut self.shown, on) != on {
+            let _ = host().send(Order::Show(self.id, on));
+        }
     }
 }
 
@@ -167,6 +176,11 @@ fn run(orders: &Receiver<Order>, pages: &Pages) -> Result<()> {
                 Order::Reload(id) => {
                     if let Some(l) = live.borrow().iter().find(|l| l.id == id) {
                         let _ = unsafe { l.controller.CoreWebView2().and_then(|w| w.Reload()) };
+                    }
+                }
+                Order::Show(id, on) => {
+                    if let Some(l) = live.borrow().iter().find(|l| l.id == id) {
+                        let _ = unsafe { l.controller.SetIsVisible(on) };
                     }
                 }
                 Order::Close(id) => {

@@ -113,6 +113,7 @@ fn capture_once(kind: &Kind, feed: &Feed, stop: &AtomicBool) -> WasapiRes<()> {
     client.start_stream()?;
     let (mut bytes, mut samples, mut checked) = (VecDeque::new(), vec![], Instant::now());
     while !stop.load(Relaxed) {
+        win::urgent_if_needed();
         while capture.get_next_packet_size()?.unwrap_or(0) > 0 {
             let info = capture.read_from_device_to_deque(&mut bytes)?;
             samples.clear();
@@ -151,7 +152,6 @@ impl Capture {
         let (k, f, s) = (kind.clone(), feed.clone(), stop.clone());
         std::thread::spawn(move || {
             let _ = initialize_mta();
-            win::urgent_thread();
             let mut last = String::new();
             while !s.load(Relaxed) {
                 if let Some(Err(e)) = safe::catch(|| capture_once(&k, &f, &s)) {

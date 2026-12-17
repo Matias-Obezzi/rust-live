@@ -176,22 +176,31 @@ pub fn exe_of(pid: u32) -> String {
     path_of(pid).unwrap_or_default().rsplit('\\').next().unwrap_or("").to_string()
 }
 
-/// El proceso de arriba de todo de un programa (los navegadores abren muchos con el mismo nombre).
+/// El proceso de arriba de todo de un programa (los navegadores abren muchos con el mismo nombre). Preguntan varios hilos a la vez y
+/// recorrer todos los procesos cuesta: se hace una sola vez por segundo para todos.
 pub fn root_pid(exe: &str) -> Option<u32> {
+    static KNOWN: Mutex<Option<(Instant, Vec<(String, u32, u32)>)>> = Mutex::new(None);
+    let mut known = KNOWN.lock();
+    if known.as_ref().is_none_or(|k| k.0.elapsed() > Duration::from_secs(1)) {
+        *known = Some((Instant::now(), processes()?));
+    }
+    let procs: HashMap<u32, u32> = known.as_ref()?.1.iter().filter(|p| p.0.eq_ignore_ascii_case(exe)).map(|p| (p.1, p.2)).collect();
+    procs.iter().find(|(_, parent)| !procs.contains_key(parent)).map(|(pid, _)| *pid)
+}
+
+/// Nombre, número y padre de cada proceso.
+fn processes() -> Option<Vec<(String, u32, u32)>> {
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
         let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-        let mut procs = HashMap::new();
+        let mut out = vec![];
         let mut more = Process32FirstW(snap, &mut e).is_ok();
         while more {
-            let n = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(260);
-            if String::from_utf16_lossy(&e.szExeFile[..n]).eq_ignore_ascii_case(exe) {
-                procs.insert(e.th32ProcessID, e.th32ParentProcessID);
-            }
+            out.push((text(&e.szExeFile), e.th32ProcessID, e.th32ParentProcessID));
             more = Process32NextW(snap, &mut e).is_ok();
         }
         let _ = CloseHandle(snap);
-        procs.iter().find(|(_, parent)| !procs.contains_key(parent)).map(|(pid, _)| *pid)
+        Some(out)
     }
 }
 
@@ -243,21 +252,59 @@ pub fn screens() -> Vec<Screen> {
     out
 }
 
+/// Si la ventana de adelante es de ese mismo programa.
+pub fn in_front(window: isize) -> bool {
+    let pid = |h| {
+        let mut p = 0;
+        unsafe { GetWindowThreadProcessId(h, Some(&mut p)) };
+        p
+    };
+    let front = pid(unsafe { GetForegroundWindow() });
+    front != 0 && front == pid(HWND(window as _))
+}
+
+static URGENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Con algo saliendo, los hilos que traen el audio no pueden esperar a nadie.
+pub fn urgent_audio(on: bool) {
+    URGENT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// El programa entero antes que los comunes, o uno más.
+pub fn urgent_process(on: bool) {
+    let _ = unsafe { SetPriorityClass(GetCurrentProcess(), if on { ABOVE_NORMAL_PRIORITY_CLASS } else { NORMAL_PRIORITY_CLASS }) };
+}
+
+/// Le da a este hilo el turno que le toca ahora.
+pub fn urgent_if_needed() {
+    thread_local!(static NOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+    let on = URGENT.load(std::sync::atomic::Ordering::Relaxed);
+    if NOW.replace(on) != on {
+        let _ = unsafe { SetThreadPriority(GetCurrentThread(), if on { THREAD_PRIORITY_TIME_CRITICAL } else { THREAD_PRIORITY_NORMAL }) };
+    }
+}
+
 /// Este hilo pasa antes que todo: el audio no puede esperar a que un juego suelte el procesador.
 pub fn urgent_thread() {
     let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
 }
 
-/// Le pide a Windows turno en la placa de video antes que el juego, como OBS. Sin permiso de administrador puede decir que no.
-pub fn urgent_gpu() {
+/// Le pide a Windows turno en la placa de video antes que el juego, como OBS, o lo devuelve. Sin permiso de administrador puede
+/// decir que no.
+pub fn urgent_gpu(on: bool) {
     #[link(name = "gdi32")]
     unsafe extern "system" {
         fn D3DKMTSetProcessSchedulingPriorityClass(process: HANDLE, class: i32) -> i32;
     }
+    const NORMAL: i32 = 2;
     const ABOVE: i32 = 3;
     const HIGH: i32 = 4;
+    if !on {
+        unsafe { D3DKMTSetProcessSchedulingPriorityClass(GetCurrentProcess(), NORMAL) };
+        return;
+    }
     let got = [HIGH, ABOVE].into_iter().find(|c| unsafe { D3DKMTSetProcessSchedulingPriorityClass(GetCurrentProcess(), *c) } >= 0);
-    crate::log(match got {
+    crate::log_once(match got {
         Some(HIGH) => "Prioridad en la placa de video: alta.",
         Some(_) => "Prioridad en la placa de video: más que lo normal.",
         None => "Prioridad en la placa de video: la común. Abierto como administrador, Windows da más.",

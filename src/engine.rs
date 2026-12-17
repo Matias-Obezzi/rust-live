@@ -22,7 +22,12 @@ use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::core::{Interface, Result};
 
 /// Una cámara que no se ve en ninguna escena se apaga después de esto: ocultarla y volver a mostrarla no la reinicia.
+/// Las páginas web, igual: cada una son unos 100 MB.
 const CAMERA_REST: Duration = Duration::from_secs(30);
+
+/// Una ventana o pantalla que no se ve se deja de capturar después de esto. Windows muestra más lento un juego mientras alguien lo
+/// captura, aunque nadie mire la captura.
+const CAPTURE_REST: Duration = Duration::from_secs(2);
 
 enum Imp {
     None,
@@ -49,6 +54,12 @@ struct Live {
     visible: bool,
     /// Se la ve al aire o en la vista previa.
     used: bool,
+    /// Tiene que estar lista aunque no se la vea: en vivo, el cambio de escena no espera a que cargue una página.
+    ready: bool,
+    /// Llegó imagen nueva desde que se le pasaron los filtros.
+    fresh: bool,
+    /// La última vez que se la vio.
+    last_used: Instant,
     retry: Instant,
     /// El juego lo tiene otra captura: se entra cuando lo suelte.
     waiting: bool,
@@ -58,14 +69,14 @@ struct Live {
 
 impl Live {
     fn new(kind: Kind) -> Live {
-        Live { kind, imp: Imp::None, raw: None, out: None, fx: HashMap::new(), tone: None, visible: false, used: false, retry: Instant::now(), waiting: false, falls: 0 }
+        Live { kind, imp: Imp::None, raw: None, out: None, fx: HashMap::new(), tone: None, visible: false, used: false, ready: false, fresh: true, last_used: Instant::now(), retry: Instant::now(), waiting: false, falls: 0 }
     }
 
     fn open(&mut self, gpu: &Gpu) {
         (self.retry, self.waiting) = (Instant::now() + Duration::from_secs(1), false);
         let fail = |e: &dyn std::fmt::Display| crate::log_once(&e.to_string());
         match &self.kind {
-            Kind::Display { monitor, cursor } => {
+            Kind::Display { monitor, cursor } if self.used => {
                 let screens = win::screens();
                 let Some(s) = screens.iter().find(|s| s.id == *monitor).or(screens.first()) else { return };
                 match capture::screen_item(s.handle).and_then(|i| Capture::new(gpu, i, *cursor, Some(s.handle), None)) {
@@ -73,7 +84,7 @@ impl Live {
                     Err(e) => fail(&format!("Captura de pantalla: {e}")),
                 }
             }
-            Kind::Window { title, exe, cursor, client } => {
+            Kind::Window { title, exe, cursor, client } if self.used => {
                 let Some(h) = win::find_window(title, exe) else { return };
                 match capture::window_item(h).and_then(|i| Capture::new(gpu, i, *cursor, None, Some((h, *client)))) {
                     Ok(c) => self.imp = Imp::Capture(Box::new(c)),
@@ -125,7 +136,7 @@ impl Live {
                 self.imp = Imp::Still;
             }
             Kind::Text(_) => self.imp = Imp::Text { shown: "\0".into(), modified: None },
-            Kind::Browser { .. } if !safe::mode() => self.imp = Imp::Browser(Page::open(&self.kind), None),
+            Kind::Browser { .. } if (self.used || self.ready) && !safe::mode() => self.imp = Imp::Browser(Page::open(&self.kind), None),
             _ => {}
         }
     }
@@ -166,11 +177,18 @@ impl Live {
         if matches!(self.imp, Imp::None) && Instant::now() >= self.retry {
             self.open(gpu);
         }
+        if self.used {
+            self.last_used = Instant::now();
+        }
         match &mut self.imp {
+            Imp::Capture(_) if self.last_used.elapsed() > CAPTURE_REST => (self.imp, self.raw, self.out, self.retry) = (Imp::None, None, None, Instant::now()),
             Imp::Capture(c) => {
-                c.poll(gpu)?;
+                let white = c.white;
+                self.fresh |= c.poll(gpu)?;
                 self.raw = c.tex.clone();
-                if !c.still_open() {
+                let open = c.still_open();
+                self.fresh |= c.white != white;
+                if !open {
                     (self.imp, self.raw) = (Imp::None, None); // se busca de nuevo hasta que vuelva
                 }
             }
@@ -198,7 +216,7 @@ impl Live {
                     if let Err(e) = g.poll(gpu) {
                         error(e);
                     }
-                    self.raw = g.tex.clone();
+                    (self.raw, self.fresh) = (g.tex.clone(), true);
                 }
                 if !win::is_open(*window) || game.as_ref().is_some_and(|g| !g.still_open()) {
                     (self.imp, self.raw) = (Imp::None, None);
@@ -222,7 +240,7 @@ impl Live {
                     }
                     return Ok(());
                 };
-                v.poll(gpu)?;
+                self.fresh |= v.poll(gpu)?;
                 self.raw = v.tex.clone();
                 if v.finished() {
                     // una cámara desenchufada vuelve sola; un video que terminó deja de verse
@@ -232,13 +250,16 @@ impl Live {
                     self.raw = None;
                 }
             }
+            Imp::Browser(..) if !self.ready && self.last_used.elapsed() > CAMERA_REST => (self.imp, self.raw, self.out, self.retry) = (Imp::None, None, None, Instant::now()),
             Imp::Browser(page, cap) => {
                 // también llega otro si el navegador se cayó y hubo que abrir la página de nuevo
-                if let Some(item) = page.item.lock().take() {
+                let item = page.item.lock().take();
+                if let Some(item) = item {
+                    page.shown = true;
                     *cap = Some(Box::new(Capture::new(gpu, item, false, None, None)?));
                 }
                 if let Some(c) = cap {
-                    c.poll(gpu)?;
+                    self.fresh |= c.poll(gpu)?;
                     self.raw = c.tex.clone();
                 }
             }
@@ -374,6 +395,18 @@ pub struct Engine {
     frame: u64,
     /// Los cuadros por segundo de ahora: sin salidas son menos que los del proyecto.
     fps: u32,
+    /// Nadie mira y no sale nada: no se dibuja, y se sueltan las ventanas, las pantallas y, al rato, las cámaras.
+    asleep: bool,
+    /// Hay algo saliendo.
+    out: bool,
+    /// El proyecto es el mismo del cuadro anterior.
+    same: bool,
+    /// Cambió algo desde `last`.
+    dirty: bool,
+    /// Lo último que se dibujó: si no cambió nada, sirve de nuevo.
+    last: Option<(Tex, Option<Tex>)>,
+    /// Se dibujó algo que todavía no pasó a la ventana.
+    unseen: bool,
     current: Id,
     change: Option<Change>,
     mixed: Option<Tex>,
@@ -385,7 +418,6 @@ impl Engine {
     pub fn new() -> Result<Engine> {
         let gpu = Gpu::new()?;
         nvenc::HERE.store(gpu.nvidia(), Relaxed);
-        let _ = unsafe { gpu.dev.cast::<IDXGIDevice>()?.SetGPUThreadPriority(7) }; // adentro del programa, antes que la ventana
         Ok(Engine {
             gpu,
             painter: Painter::default(),
@@ -394,6 +426,12 @@ impl Engine {
             scenes: HashMap::new(),
             frame: 0,
             fps: 60,
+            asleep: false,
+            out: false,
+            same: false,
+            dirty: true,
+            last: None,
+            unseen: true,
             current: 0,
             change: None,
             mixed: None,
@@ -416,7 +454,7 @@ impl Engine {
         self.scenes.retain(|id, _| p.scene(*id).is_some());
 
         if self.current != p.program {
-            if sh.cut.swap(false, Relaxed) {
+            if sh.cut.swap(false, Relaxed) || self.asleep {
                 (self.current, self.change) = (p.program, None);
             } else {
                 self.start_change(p);
@@ -436,6 +474,8 @@ impl Engine {
             let is_camera = matches!(s.kind, Kind::Camera { .. });
             let camera = self.cameras.iter_mut().map(|c| &mut c.0).find(|c| is_camera && c.kind == s.kind);
             let shared = camera.as_ref().and_then(|c| c.raw.clone());
+            let news = camera.as_ref().is_some_and(|c| c.fresh);
+            let before = l.raw.clone();
             if restart.contains(&s.id) {
                 camera.unwrap_or(&mut *l).restart();
             }
@@ -444,23 +484,47 @@ impl Engine {
                 l.activate();
             }
             l.visible = visible;
-            l.used = used.contains(&s.id);
+            l.used = used.contains(&s.id) && !(self.asleep && matches!(s.kind, Kind::Window { .. } | Kind::Display { .. }));
+            l.ready = self.out;
+            // antes de estar lista, la orden se perdería
+            if let Imp::Browser(page, Some(_)) = &mut l.imp {
+                page.show(!self.asleep);
+            }
             // cada fuente por separado: si una falla, las demás se siguen viendo
             let r = safe::catch(|| {
-                if is_camera { l.raw = shared } else { l.tick(&self.gpu, &self.painter, s.id, sh)? }
-                if l.used { l.filter(&self.gpu, s, dt, self.fps) } else { Ok(()) }
+                if is_camera { (l.raw, l.fresh) = (shared, l.fresh || news) } else { l.tick(&self.gpu, &self.painter, s.id, sh)? }
+                l.fresh |= l.raw.as_ref().map(|t| t.tex.as_raw()) != before.as_ref().map(|t| t.tex.as_raw());
+                if l.used && !self.asleep && (l.fresh || !self.same || s.fx.iter().any(|f| f.enabled && f.fx.moves())) {
+                    self.dirty = true;
+                    l.filter(&self.gpu, s, dt, self.fps)?;
+                    l.fresh = false;
+                }
+                Ok(())
             });
             if l.settle(&s.name, r) {
+                self.dirty = true;
                 sh.feeds.lock().remove(&s.id);
             }
         }
 
-        let to = self.scene(p, p.program, dt)?;
-        let program = self.transition(sh, p, to, dt)?;
-        let preview = if p.studio { Some(self.scene(p, p.preview, dt)?) } else { None };
+        for (l, _) in &mut self.cameras {
+            l.fresh = false; // ya la tienen las que la usan
+        }
+        self.dirty |= !self.same || self.change.is_some() || p.scenes.iter().flat_map(|s| &s.fx).any(|f| f.enabled && f.fx.moves());
+        let (program, preview) = match &self.last {
+            Some(last) if self.asleep || !self.dirty => last.clone(),
+            _ => {
+                let to = self.scene(p, p.program, dt)?;
+                let program = self.transition(sh, p, to, dt)?;
+                let preview = if p.studio { Some(self.scene(p, p.preview, dt)?) } else { None };
+                (self.dirty, self.unseen) = (false, true);
+                self.last = Some((program.clone(), preview.clone()));
+                (program, preview)
+            }
+        };
 
         let mut sizes = sh.sizes.lock();
-        sizes.clear();
+        sizes.retain(|id, _| p.source(*id).is_some()); // lo que está en pausa sigue ocupando su lugar
         sizes.extend(self.live.iter().filter_map(|(id, l)| Some((*id, l.out.as_ref().or(l.raw.as_ref())?.size()))));
         for s in &p.sources {
             if matches!(s.kind, Kind::Scene { .. }) {
@@ -472,7 +536,7 @@ impl Engine {
 
     /// Abre las cámaras visibles en alguna escena, aunque no esté al aire: tardan, y el cambio de escena las espera listas.
     fn cameras(&mut self, sh: &Shared, p: &Project) {
-        let shown: Vec<Id> = p.scenes.iter().flat_map(|s| p.visible_sources(s.id)).collect();
+        let shown: Vec<Id> = if self.asleep { vec![] } else { p.scenes.iter().flat_map(|s| p.visible_sources(s.id)).collect() };
         for s in p.sources.iter().filter(|s| matches!(s.kind, Kind::Camera { .. }) && shown.contains(&s.id)) {
             match self.cameras.iter_mut().find(|(l, _)| l.kind == s.kind) {
                 Some((_, seen)) => *seen = Instant::now(),
@@ -703,6 +767,11 @@ impl Engine {
         Ok(())
     }
 
+    /// Si ya llegó la imagen de todo lo que se ve.
+    fn ready(&self) -> bool {
+        self.live.values().all(|l| !l.used || l.raw.is_some())
+    }
+
     pub fn screenshot(&self, t: &Tex, path: PathBuf) -> Result<()> {
         let mut px = self.gpu.download(t)?;
         px.chunks_exact_mut(4).for_each(|p| p[3] = 255);
@@ -724,6 +793,19 @@ impl Engine {
 /// Sin salidas ni proyector no hace falta más para ver cómo queda.
 const CALM: u32 = 30;
 
+/// Y si encima nadie mira, alcanza con seguirles el paso a las fuentes.
+const ASLEEP: u32 = 10;
+/// Lo que espera una captura de imagen a que vuelvan las fuentes.
+const WAKE: Duration = Duration::from_secs(3);
+
+/// Cuánto se pasa antes que el juego después de perder cuadros.
+const RUSH: Duration = Duration::from_secs(60);
+
+/// Si en un segundo se perdió más del 2 % de los cuadros.
+fn struggles(lost: u64, fps: u32) -> bool {
+    lost * 50 > fps as u64
+}
+
 /// Reparte parejo los cuadros que se muestran en la ventana entre los del programa.
 fn shows(n: u64, fps: u32) -> bool {
     n % fps as u64 * CALM as u64 % (fps as u64) < CALM as u64
@@ -742,15 +824,37 @@ pub fn run(sh: &Arc<Shared>) {
             return;
         }
     };
-    win::urgent_gpu();
-    let mut fps = 0;
+    let (mut fps, mut urgent, mut woke) = (0, false, Instant::now());
+    // desde cuándo se pierden cuadros al aire, los perdidos hasta ahora y si por eso se pasa primero
+    let (mut rush, mut lost, mut bad, mut boosted) = (None::<Instant>, 0u64, 0u32, false);
     let (mut start, mut done) = (Instant::now(), 0u64);
     let mut last = Instant::now();
     let (mut busy, mut frames, mut since) = (Duration::ZERO, 0u32, Instant::now());
+    let mut drawn = sh.project();
     while !sh.quit.load(Relaxed) {
         let p = sh.project();
+        engine.same = Arc::ptr_eq(&p, &drawn);
+        drawn = p.clone();
         let full = sh.projecting.load(Relaxed);
-        let goal = if full || sh.outputs.lock().any() { p.settings.fps } else { p.settings.fps.min(CALM) }.max(1);
+        let out = full || sh.outputs.lock().any();
+        if out != urgent {
+            urgent = out;
+            win::urgent_audio(out);
+        }
+        // el juego va primero mientras alcance para los dos: pasarle por delante le saca cuadros aunque sobre placa
+        let boost = out && rush.is_some_and(|r| r.elapsed() < RUSH);
+        if boost != boosted {
+            boosted = boost;
+            win::urgent_gpu(boost);
+            win::urgent_process(boost);
+            let _ = engine.gpu.dev.cast::<IDXGIDevice>().and_then(|d| unsafe { d.SetGPUThreadPriority(if boost { 7 } else { 0 }) });
+        }
+        let asleep = !out && sh.screenshot.lock().is_none() && sh.seen.lock().elapsed() > Duration::from_secs(2);
+        if engine.asleep && !asleep {
+            woke = Instant::now();
+        }
+        (engine.asleep, engine.out) = (asleep, out);
+        let goal = if out { p.settings.fps } else { p.settings.fps.min(if asleep { ASLEEP } else { CALM }) }.max(1);
         if goal != fps {
             (fps, start, done) = (goal, Instant::now(), 0);
         }
@@ -770,11 +874,12 @@ pub fn run(sh: &Arc<Shared>) {
         let dt = (began - last).as_secs_f32().min(0.2);
         last = began;
 
-        let shot = sh.screenshot.lock().take();
         let result = engine.render(sh, &p, dt).and_then(|(program, preview)| {
+            let shot = if woke.elapsed() > WAKE || engine.ready() { sh.screenshot.lock().take() } else { None };
             engine.send(sh, &p.settings, &program, times)?;
-            if full || shows(now_at, fps) && sh.seen.lock().elapsed() < Duration::from_millis(500) {
+            if engine.unseen && (full || shows(now_at, fps) && sh.seen.lock().elapsed() < Duration::from_millis(500)) {
                 engine.publish(sh, &program, preview.as_ref())?;
+                engine.unseen = false;
             }
             shot.map_or(Ok(()), |path| engine.screenshot(&program, path))
         });
@@ -785,6 +890,7 @@ pub fn run(sh: &Arc<Shared>) {
                 std::thread::sleep(Duration::from_secs(1));
                 if let Ok(e) = Engine::new() {
                     engine = e;
+                    (urgent, boosted) = (false, false);
                     sh.feeds.lock().clear();
                 }
             }
@@ -793,9 +899,17 @@ pub fn run(sh: &Arc<Shared>) {
         sh.beats[0].fetch_add(1, Relaxed);
         busy += began.elapsed();
         frames += 1;
+        let skipped = sh.outputs.lock().skipped();
         let mut st = sh.stats.lock();
         st.lagged += times as u64 - 1;
         if since.elapsed() >= Duration::from_secs(1) {
+            let total = st.lagged + skipped;
+            bad = if out && struggles(total.saturating_sub(lost), fps) { bad + 1 } else { 0 };
+            // un tirón suelto, como al empezar a grabar o al cambiar de escena, no cuenta
+            if bad > 1 {
+                rush = Some(Instant::now());
+            }
+            lost = total;
             st.fps = frames as f32 / since.elapsed().as_secs_f32();
             st.render_ms = busy.as_secs_f32() * 1000. / frames as f32;
             (busy, frames, since) = (Duration::ZERO, 0, Instant::now());
@@ -860,6 +974,11 @@ mod tests {
     }
 
     #[test]
+    fn goes_first_only_when_it_loses_frames() {
+        assert!(!struggles(0, 60) && !struggles(1, 60) && struggles(2, 60) && struggles(1, 30));
+    }
+
+    #[test]
     fn the_window_gets_thirty_even_frames() {
         for (fps, want) in [(10, 10), (24, 24), (30, 30), (50, 30), (60, 30), (144, 30)] {
             assert_eq!((0..fps as u64).filter(|n| shows(*n, fps)).count(), want, "{fps}");
@@ -903,6 +1022,83 @@ mod tests {
         p.sources.iter_mut().filter(|s| s.id >= 20).for_each(|s| s.kind = cam(30));
         e.render(&sh, &p, 0.016).unwrap();
         assert!(e.cameras.len() == 1 && e.cameras[0].0.kind == cam(30), "la de antes suelta el dispositivo");
+    }
+
+    #[test]
+    fn nothing_is_drawn_when_nothing_changes() {
+        let (sh, _rx) = Shared::new(project());
+        let (mut e, mut p) = (Engine::new().unwrap(), project());
+        let draws = |e: &mut Engine, p: &Project| {
+            e.unseen = false;
+            let (t, _) = e.render(&sh, p, 0.016).unwrap();
+            (e.unseen, pixel(e, &t, 80, 45))
+        };
+        let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
+        assert_eq!(draws(&mut e, &p), (true, red));
+        e.same = true;
+        assert_eq!(draws(&mut e, &p), (false, red));
+        e.live.get_mut(&10).unwrap().fresh = true;
+        assert_eq!(draws(&mut e, &p), (true, red), "llegó un cuadro");
+        assert_eq!(draws(&mut e, &p), (false, red));
+
+        // lo que cambia mientras nadie mira se dibuja al volver
+        p.program = 2;
+        (e.same, e.asleep) = (false, true);
+        assert_eq!(draws(&mut e, &p), (false, red));
+        (e.same, e.asleep) = (true, false);
+        assert_eq!(draws(&mut e, &p), (true, blue));
+
+        let fx = VideoFx::Scroll { x: 100., y: 0., looped: true, w: 0, h: 0 };
+        p.sources[1].fx.push(VideoFilter { id: 90, name: String::new(), enabled: true, fx });
+        assert!(draws(&mut e, &p).0 && draws(&mut e, &p).0, "se mueve sola");
+    }
+
+    #[test]
+    fn a_page_is_open_only_while_it_can_be_needed() {
+        let mut l = Live::new(Kind::Browser { url: "about:blank".into(), w: 10, h: 10, css: String::new(), reload: false, mute: true });
+        let (sh, _rx) = Shared::new(project());
+        let (g, painter) = (Gpu::new().unwrap(), Painter::default());
+        let on = |l: &mut Live| {
+            l.retry = Instant::now();
+            l.tick(&g, &painter, 1, &sh).unwrap();
+            matches!(l.imp, Imp::Browser(..))
+        };
+        assert!(!on(&mut l), "está en otra escena");
+        l.ready = true;
+        assert!(on(&mut l), "en vivo tiene que estar lista");
+        l.ready = false;
+        assert!(on(&mut l), "recién oculta sigue abierta");
+        l.last_used = Instant::now().checked_sub(CAMERA_REST * 2).unwrap();
+        l.tick(&g, &painter, 1, &sh).unwrap();
+        assert!(matches!(l.imp, Imp::None));
+    }
+
+    #[test]
+    fn a_capture_rests_when_nobody_sees_it() {
+        let (sh, _rx) = Shared::new(project());
+        let (mut e, mut p) = (Engine::new().unwrap(), project());
+        let screen = Kind::Display { monitor: String::new(), cursor: false };
+        p.sources.push(Source::new(20, "pantalla", screen));
+        p.scenes[1].items.push(Item { id: 5, source: 20, ..Default::default() });
+        let on = |e: &Engine| matches!(e.live[&20].imp, Imp::Capture(_));
+        e.render(&sh, &p, 0.016).unwrap();
+        assert!(!on(&e), "está en otra escena");
+
+        (p.program, e.current) = (2, 2);
+        e.live.get_mut(&20).unwrap().retry = Instant::now();
+        e.render(&sh, &p, 0.016).unwrap();
+        if !on(&e) {
+            return; // sin pantalla no hay qué capturar
+        }
+        e.asleep = true;
+        e.render(&sh, &p, 0.016).unwrap();
+        assert!(on(&e), "recién oculta sigue lista");
+        e.live.get_mut(&20).unwrap().last_used = Instant::now().checked_sub(CAPTURE_REST * 2).unwrap();
+        e.render(&sh, &p, 0.016).unwrap();
+        assert!(!on(&e));
+        e.asleep = false;
+        e.render(&sh, &p, 0.016).unwrap();
+        assert!(on(&e), "vuelve al toque");
     }
 
     #[test]

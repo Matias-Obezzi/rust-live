@@ -51,7 +51,7 @@ impl Capture {
         // según la versión de Windows estas opciones pueden no estar: se captura igual
         let _ = session.SetIsCursorCaptureEnabled(cursor);
         let _ = session.SetIsBorderRequired(false);
-        let _ = session.SetMinUpdateInterval(windows::Foundation::TimeSpan { Duration: 10_000 });
+        let _ = session.SetMinUpdateInterval(windows::Foundation::TimeSpan { Duration: 10_000_000 / 120 }); // alcanza para 60 y no copia los 240 de un juego
         session.StartCapture()?;
         let (window, client) = window.map_or((None, false), |(h, c)| (Some(h), c));
         Ok(Capture { device, pool, session, size, window, client, screen, white, tex: None })
@@ -67,13 +67,13 @@ impl Capture {
         was.is_some() == self.white.is_some()
     }
 
-    /// Trae el último cuadro, si hay uno nuevo.
-    pub fn poll(&mut self, gpu: &Gpu) -> Result<()> {
+    /// Trae el último cuadro. Devuelve si hubo uno nuevo.
+    pub fn poll(&mut self, gpu: &Gpu) -> Result<bool> {
         let mut last = None;
         while let Ok(f) = self.pool.TryGetNextFrame() {
             last = Some(f);
         }
-        let Some(frame) = last else { return Ok(()) };
+        let Some(frame) = last else { return Ok(false) };
         let size = frame.ContentSize()?;
         let src: ID3D11Texture2D = unsafe { frame.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface()? };
         let mut d = D3D11_TEXTURE2D_DESC::default();
@@ -93,7 +93,7 @@ impl Capture {
             self.size = size;
             self.pool.Recreate(&self.device, format(self.white.is_some()), 2, size)?;
         }
-        Ok(())
+        Ok(true)
     }
 }
 

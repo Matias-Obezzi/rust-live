@@ -464,6 +464,10 @@ impl Default for Blur {
 }
 
 impl VideoFx {
+    /// Cambia solo, aunque la imagen que le llega sea siempre la misma.
+    pub fn moves(&self) -> bool {
+        matches!(self, VideoFx::Scroll { .. } | VideoFx::RenderDelay { .. } | VideoFx::VideoDelay { .. })
+    }
     pub fn all() -> Vec<VideoFx> {
         use VideoFx::*;
         let key = KeyColor::Green;
