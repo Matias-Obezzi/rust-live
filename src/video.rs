@@ -71,23 +71,44 @@ pub struct Info {
     raw: bool,
 }
 
-/// Qué trae un archivo o una URL.
+/// Qué trae un archivo o una URL. Lo dice ffmpeg al abrirlo: ffprobe, en algunas PC, tarda más de un segundo solo en arrancar.
 fn probe(path: &str) -> Info {
-    let out = tool("ffprobe")
-        .args(["-v", "error", "-show_entries", "stream=codec_type,codec_name,pix_fmt,channels:stream_tags=alpha_mode", "-of", "json", path])
-        .output()
-        .map(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).unwrap_or_default())
-        .unwrap_or_default();
-    let streams = out["streams"].as_array().cloned().unwrap_or_default();
-    let video = streams.iter().find(|s| s["codec_type"] == "video");
-    let fmt = video.and_then(|v| v["pix_fmt"].as_str()).unwrap_or("");
-    let tagged = video.is_some_and(|v| v["tags"]["alpha_mode"] == "1" || v["tags"]["ALPHA_MODE"] == "1");
+    let out = tool("ffmpeg").args(["-hide_banner", "-i", path]).output();
+    info_in(&out.map(|o| String::from_utf8_lossy(&o.stderr).into_owned()).unwrap_or_default())
+}
+
+fn info_in(text: &str) -> Info {
+    // «  Stream #0:0[0x1](und): Video: h264 (High) (avc1 / 0x31637661), yuv420p(tv, bt709), 1920x1080, 60 fps», y abajo sus etiquetas
+    let mut streams: Vec<(&str, Vec<String>, bool)> = vec![];
+    for l in text.lines().map(str::trim) {
+        if l.starts_with("Stream #") {
+            let mut parts = l.splitn(3, ": ").skip(1);
+            let (kind, rest) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+            let mut depth = 0;
+            let bare: String = rest
+                .chars()
+                .filter(|c| {
+                    depth += (*c == '(') as i32;
+                    let keep = depth == 0;
+                    depth -= (*c == ')') as i32;
+                    keep
+                })
+                .collect();
+            streams.push((kind, bare.split(',').map(|s| s.trim().to_string()).collect(), false));
+        } else if let (Some(s), Some((k, v))) = (streams.last_mut(), l.split_once(':')) {
+            s.2 |= k.trim().eq_ignore_ascii_case("alpha_mode") && v.trim() == "1";
+        }
+    }
+    let first = |kind| streams.iter().find(|s| s.0 == kind);
+    let (video, audio) = (first("Video"), first("Audio"));
+    let field = |n: usize| video.and_then(|v| v.1.get(n)).map_or("", String::as_str);
+    let fmt = field(1);
     Info {
         video: video.is_some(),
-        audio: streams.iter().any(|s| s["codec_type"] == "audio"),
-        alpha: tagged || ["yuva", "rgba", "bgra", "argb", "abgr", "gbrap", "ya8", "ya16", "pal8"].iter().any(|a| fmt.starts_with(a)),
-        mono: streams.iter().find(|s| s["codec_type"] == "audio").is_some_and(|s| s["channels"] == 1),
-        codec: video.and_then(|v| v["codec_name"].as_str()).unwrap_or("").into(),
+        audio: audio.is_some(),
+        alpha: video.is_some_and(|v| v.2) || ["yuva", "rgba", "bgra", "argb", "abgr", "gbrap", "ya8", "ya16", "pal8"].iter().any(|a| fmt.starts_with(a)),
+        mono: audio.is_some_and(|a| a.1.iter().any(|f| f == "mono" || f == "1 channels")),
+        codec: field(0).into(),
         raw: false,
     }
 }
@@ -394,6 +415,39 @@ fn mode_in(line: &str) -> Option<(u32, u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_what_a_file_brings() {
+        let dir = crate::model::data_dir().join("formatos");
+        std::fs::create_dir_all(&dir).unwrap();
+        // (archivo, cómo se hace, códec, audio, transparencia, mono)
+        let files: [(&str, &str, &str, bool, bool, bool); 8] = [
+            ("a.mp4", "-c:v libx264 -pix_fmt yuv420p -c:a aac -ac 2", "h264", true, false, false),
+            ("b.mov", "-c:v prores_ks -pix_fmt yuva444p10le -an", "prores", false, true, false),
+            ("c.webm", "-c:v libvpx-vp9 -pix_fmt yuva420p -c:a libopus -ac 1", "vp9", true, true, true),
+            ("d.webm", "-c:v libvpx -pix_fmt yuva420p -auto-alt-ref 0 -an", "vp8", false, true, false),
+            ("e.webm", "-c:v libvpx-vp9 -pix_fmt yuv420p -c:a libopus -ac 2", "vp9", true, false, false),
+            ("f.gif", "-an", "gif", false, true, false),
+            ("g.mov", "-c:v qtrle -pix_fmt argb -c:a pcm_s16le -ac 1", "qtrle", true, true, true),
+            ("h.mp3", "-vn -ac 1", "", true, false, true),
+        ];
+        for (name, how, codec, audio, alpha, mono) in files {
+            let path = dir.join(name);
+            let made = tool("ffmpeg")
+                .args(["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=64x64:d=0.3", "-f", "lavfi", "-i", "sine=d=0.3"])
+                .args(["-metadata", "title=Stream #0:0: Video: h264, rgba"])
+                .args(how.split(' '))
+                .arg(&path)
+                .status()
+                .unwrap();
+            assert!(made.success(), "{name}");
+            let i = probe(&path.to_string_lossy());
+            assert_eq!((i.video, i.codec.as_str(), i.audio, i.alpha, i.mono), (!codec.is_empty(), codec, audio, alpha, mono), "{name}");
+        }
+        let none = probe(&dir.join("no está.mp4").to_string_lossy());
+        assert!(!none.video && !none.audio);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn automatic_camera_mode_stays_smooth() {
