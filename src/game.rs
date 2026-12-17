@@ -335,10 +335,11 @@ mod tests {
     fn captures_a_game() {
         let gpu = Gpu::new().unwrap();
         let drivers = std::env::var("RUST_OBS_DRIVERS").unwrap_or("direct3d11,direct3d12".into());
+        let title = format!("juego de prueba {}", std::process::id());
         for driver in drivers.split(',') {
             let mut player = Command::new("ffplay")
                 .env("SDL_RENDER_DRIVER", driver)
-                .args(["-loglevel", "error", "-noborder", "-left", "20", "-top", "20", "-window_title", "juego de prueba", "-f", "lavfi"])
+                .args(["-loglevel", "error", "-noborder", "-left", "20", "-top", "20", "-window_title", &title, "-f", "lavfi"])
                 .args(["-i", "color=red:s=320x240:r=60,drawbox=y=120:h=120:c=blue:t=fill"])
                 .stdin(Stdio::null())
                 .spawn()
@@ -346,7 +347,7 @@ mod tests {
             let seen = std::panic::catch_unwind(|| {
                 let limit = Instant::now() + Duration::from_secs(10);
                 let window = loop {
-                    if let Some(w) = win::windows().into_iter().find(|w| w.title == "juego de prueba") {
+                    if let Some(w) = win::windows().into_iter().find(|w| w.title == title) {
                         break w.hwnd;
                     }
                     assert!(Instant::now() < limit, "ffplay no abrió");
