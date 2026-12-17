@@ -61,19 +61,21 @@ struct Live {
     /// La última vez que se la vio.
     last_used: Instant,
     retry: Instant,
-    /// El juego lo tiene otra captura: se entra cuando lo suelte.
-    waiting: bool,
+    /// No hace falta la imagen del juego: ni se lo engancha.
+    rest: bool,
+    /// Se lo soltó por eso.
+    resting: bool,
     /// Veces seguidas que se cayó.
     falls: u32,
 }
 
 impl Live {
     fn new(kind: Kind) -> Live {
-        Live { kind, imp: Imp::None, raw: None, out: None, fx: HashMap::new(), tone: None, visible: false, used: false, ready: false, fresh: true, last_used: Instant::now(), retry: Instant::now(), waiting: false, falls: 0 }
+        Live { kind, imp: Imp::None, raw: None, out: None, fx: HashMap::new(), tone: None, visible: false, used: false, ready: false, fresh: true, last_used: Instant::now(), retry: Instant::now(), rest: false, resting: false, falls: 0 }
     }
 
     fn open(&mut self, gpu: &Gpu) {
-        (self.retry, self.waiting) = (Instant::now() + Duration::from_secs(1), false);
+        self.retry = Instant::now() + Duration::from_secs(1);
         let fail = |e: &dyn std::fmt::Display| crate::log_once(&e.to_string());
         match &self.kind {
             Kind::Display { monitor, cursor } if self.used => {
@@ -95,7 +97,9 @@ impl Live {
             Kind::Game { title, exe } if self.used && !safe::mode() => {
                 let Some(h) = win::find_window(title, exe) else { return };
                 let h = h.0 as isize;
-                self.imp = Imp::Game(h, Some(spawn(move || Hook::attach(h))), None);
+                // recién abierto todavía no se sabía de qué ventana es: si ya se está jugando, tampoco se entra
+                self.resting = self.rest || !self.ready && win::in_front(h);
+                self.imp = Imp::Game(h, (!self.resting).then(|| spawn(move || Hook::attach(h))), None);
             }
             Kind::Camera { device, width, height, fps, deinterlace } if !device.is_empty() => {
                 let (d, mode, di) = (device.clone(), (*width, *height, *fps), *deinterlace);
@@ -198,25 +202,22 @@ impl Live {
                     *opening = None;
                     match r {
                         Ok(h) => *game = Some(Game::new(h, *window)),
-                        Err(e) => {
-                            error(e);
-                            // otro error no se arregla insistiendo, y con un anticheat es peor
-                            self.waiting = crate::game::taken(*window);
-                        }
+                        Err(e) => error(e), // no se arregla insistiendo, y con un anticheat es peor
                     }
                 }
-                if self.waiting && Instant::now() >= self.retry {
-                    self.retry = Instant::now() + Duration::from_secs(2);
-                    if !crate::game::taken(*window) {
-                        let h = *window;
-                        (self.waiting, *opening) = (false, Some(spawn(move || Hook::attach(h))));
-                    }
+                // mientras no hace falta se lo suelta del todo: puede quererlo otro programa. Queda la última imagen
+                if self.rest {
+                    (self.resting, *game) = (true, None);
+                } else if std::mem::take(&mut self.resting) && opening.is_none() {
+                    let h = *window;
+                    *opening = Some(spawn(move || Hook::attach(h)));
                 }
                 if let Some(g) = game {
-                    if let Err(e) = g.poll(gpu) {
-                        error(e);
+                    match g.poll(gpu) {
+                        Ok(new) => self.fresh |= new,
+                        Err(e) => error(e),
                     }
-                    (self.raw, self.fresh) = (g.tex.clone(), true);
+                    self.raw = g.tex.clone().or(self.raw.take()); // la de antes, hasta que llegue otra
                 }
                 if !win::is_open(*window) || game.as_ref().is_some_and(|g| !g.still_open()) {
                     (self.imp, self.raw) = (Imp::None, None);
@@ -490,6 +491,8 @@ impl Engine {
             if let Imp::Browser(page, Some(_)) = &mut l.imp {
                 page.show(!self.asleep);
             }
+            // sin nada saliendo, mientras se juega no se le pide ni un cuadro al juego
+            l.rest = !self.out && (self.asleep || !l.used || matches!(l.imp, Imp::Game(window, ..) if win::in_front(window)));
             // cada fuente por separado: si una falla, las demás se siguen viendo
             let r = safe::catch(|| {
                 if is_camera { (l.raw, l.fresh) = (shared, l.fresh || news) } else { l.tick(&self.gpu, &self.painter, s.id, sh)? }

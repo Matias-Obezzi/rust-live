@@ -117,26 +117,29 @@ fn offsets(text: &str) -> [u32; 19] {
     out
 }
 
-/// Si otra captura (la de OBS, la de Valoranchi, otra fuente) ya tiene el juego de esa ventana: entra una sola por vez.
-pub fn taken(window: isize) -> bool {
-    let mut pid = 0;
-    unsafe { GetWindowThreadProcessId(HWND(window as _), Some(&mut pid)) };
+/// Si alguna captura (la de OBS, la de Valoranchi, la nuestra) tiene enganchado ese juego.
+fn taken(pid: u32) -> bool {
     let name = wide(&format!("CaptureHook_KeepAlive{pid}"));
     owned(unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(name.as_ptr())) }).is_some()
 }
 
-/// El gancho ya adentro del juego.
+/// El gancho ya adentro del juego. Lo que comparte lo puede leer cualquiera: si lo puso otro programa, se usa el suyo.
 pub struct Hook {
     pid: u32,
     process: OwnedHandle,
-    ready: OwnedHandle,
+    /// Nada: es de otro, y solo se mira.
+    mine: Option<Mine>,
+}
+
+struct Mine {
     stop: OwnedHandle,
+    restart: OwnedHandle,
     /// Mientras exista, el juego sigue mandando cuadros.
-    _alive: OwnedHandle,
+    alive: Option<OwnedHandle>,
 }
 
 impl Hook {
-    /// Mete el gancho en el juego de esa ventana. Tarda unos segundos: va en otro hilo.
+    /// Mete el gancho en el juego de esa ventana, o se suma al que ya esté. Tarda unos segundos: va en otro hilo.
     pub fn attach(window: isize) -> Res<Hook> {
         let mut pid = 0;
         let thread = unsafe { GetWindowThreadProcessId(HWND(window as _), Some(&mut pid)) };
@@ -158,7 +161,9 @@ impl Hook {
             let taken = GetLastError() == ERROR_ALREADY_EXISTS;
             (owned(m), taken)
         };
-        let alive = alive.filter(|_| !taken).ok_or_else(|| format!("Otra captura de juego ya está usando {exe}: la de OBS, la de otro programa o la de otra fuente. Cuando la suelte, se engancha sola."))?;
+        if taken {
+            return Ok(Hook { pid, process, mine: None });
+        }
 
         let run = |tool: &str| {
             let mut c = Command::new(dir.join(format!("{tool}{bits}.exe")));
@@ -193,8 +198,8 @@ impl Hook {
             }
         }
 
-        let opened = || Some((event("Initialize", pid)?, event("HookReady", pid)?, event("Stop", pid)?));
-        let (init, ready, stop) = opened().ok_or_else(|| format!("{exe} se cerró mientras se lo enganchaba."))?;
+        let opened = || Some((event("Initialize", pid)?, event("Stop", pid)?, event("Restart", pid)?));
+        let (init, stop, restart) = opened().ok_or_else(|| format!("{exe} se cerró mientras se lo enganchaba."))?;
         shared(&format!("CaptureHook_HookInfo{pid}"), |i: *mut Info| unsafe {
             (&raw mut (*i).offsets).write(found);
             (&raw mut (*i).srgb_alias).write(1);
@@ -203,13 +208,19 @@ impl Hook {
         })
         .ok_or_else(|| format!("{exe} se cerró mientras se lo enganchaba."))?;
         unsafe { SetEvent(raw(&init)) }.map_err(|e| e.to_string())?;
-        Ok(Hook { pid, process, ready, stop, _alive: alive })
+        Ok(Hook { pid, process, mine: Some(Mine { stop, restart, alive }) })
     }
 }
 
 impl Drop for Hook {
     fn drop(&mut self) {
-        let _ = unsafe { SetEvent(raw(&self.stop)) };
+        if let Some(m) = &mut self.mine {
+            m.alive = None;
+            // si mientras tanto se sumó otro, el gancho le queda a él
+            if !taken(self.pid) {
+                let _ = unsafe { SetEvent(raw(&m.stop)) };
+            }
+        }
     }
 }
 
@@ -223,39 +234,67 @@ pub struct Game {
     pub tex: Option<Tex>,
     /// Para avisar una sola vez que no llega nada.
     warned: bool,
+    /// De qué captura del juego es `from`: cada vez que arranca una, cambia el número.
+    opened: Option<(u32, u64)>,
+    checked: Instant,
+    /// El dueño del gancho se fue: hay que poner el nuestro.
+    orphan: bool,
 }
 
 impl Game {
     pub fn new(hook: Hook, window: isize) -> Game {
-        Game { hook, window, since: Instant::now(), from: None, hdr: false, tex: None, warned: false }
+        Game { hook, window, since: Instant::now(), from: None, hdr: false, tex: None, warned: false, opened: None, checked: Instant::now(), orphan: false }
     }
 
     pub fn still_open(&self) -> bool {
-        win::is_open(self.window) && !signaled(&self.hook.process)
+        win::is_open(self.window) && !signaled(&self.hook.process) && !self.orphan
     }
 
-    /// Trae el último cuadro. El error es para mostrar.
-    pub fn poll(&mut self, gpu: &Gpu) -> Res<()> {
-        if signaled(&self.hook.ready) {
-            (self.from, self.tex) = (None, None); // cambió de tamaño o recién empieza
+    /// Trae el último cuadro. Devuelve si hay imagen nueva; el error es para mostrar.
+    pub fn poll(&mut self, gpu: &Gpu) -> Res<bool> {
+        // el aviso de «listo» le llega a uno solo: en vez de esperarlo se mira el número, así no se lo sacamos a otro programa
+        if self.info().is_some_and(|i| Some((i.map_id, self.texture(&i).map_or(0, |t| t.0))) != self.opened) {
             self.open(gpu)?;
+        }
+        if self.checked.elapsed() > Duration::from_secs(1) {
+            self.checked = Instant::now();
+            match &self.hook.mine {
+                None => self.orphan = !taken(self.hook.pid),
+                // otro que también la usaba se fue y la cortó
+                Some(m) if self.from.is_some() && self.info().is_some_and(|i| self.texture(&i).is_none()) => {
+                    let _ = unsafe { SetEvent(raw(&m.restart)) };
+                }
+                _ => {}
+            }
         }
         let Some((src, copy, flip)) = &self.from else {
             if !self.warned && self.since.elapsed() > Duration::from_secs(15) {
                 self.warned = true;
                 return Err("El juego todavía no mandó ninguna imagen. Si ya está andando, usá «Captura de ventana o juego».".into());
             }
-            return Ok(());
+            return Ok(false);
         };
         unsafe { gpu.ctx.CopyResource(&copy.tex, src) };
         let quad = region(if *flip { [0., 1., 1., 0.] } else { [0., 0., 1., 1.] });
         // muchos juegos dejan cualquier cosa en el canal alfa
         gpu.draw(self.tex.as_ref().unwrap(), "ps_opaque", &[Some(copy.srv.clone())], &[], &quad, None);
-        Ok(())
+        Ok(true) // el gancho no avisa si el cuadro es otro
+    }
+
+    fn info(&self) -> Option<Info> {
+        shared(&format!("CaptureHook_HookInfo{}", self.hook.pid), |i: *mut Info| unsafe { i.read_volatile() })
+    }
+
+    /// La imagen que comparte el juego ahora: de qué ventana es y cómo se abre.
+    fn texture(&self, i: &Info) -> Option<(u64, u32)> {
+        let top = unsafe { GetAncestor(HWND(self.window as _), GA_ROOT) }.0 as u64;
+        [top, i.window as u64].iter().find_map(|w| Some((*w, shared(&format!("CaptureHook_Texture_{w}_{}", i.map_id), |h: *mut u32| unsafe { h.read_volatile() })?)))
     }
 
     fn open(&mut self, gpu: &Gpu) -> Res<()> {
-        let Some(i) = shared(&format!("CaptureHook_HookInfo{}", self.hook.pid), |i: *mut Info| unsafe { i.read_volatile() }) else { return Ok(()) };
+        let Some(i) = self.info() else { return Ok(()) };
+        let Some((window, handle)) = self.texture(&i) else { return Ok(()) }; // todavía no arrancó
+        self.opened = Some((i.map_id, window)); // si no se puede, se dice una sola vez
         if i.major != 1 {
             return Err("La versión de OBS instalada cambió su captura de juego y esta app todavía no la entiende. Usá «Captura de ventana o juego».".into());
         }
@@ -263,9 +302,6 @@ impl Game {
         if i.kind != 1 {
             return Err("Este juego no puede compartir su imagen por la placa de video. Usá «Captura de ventana o juego».".into());
         }
-        let top = unsafe { GetAncestor(HWND(self.window as _), GA_ROOT) }.0 as u64;
-        let handle = [top, i.window as u64].iter().find_map(|w| shared(&format!("CaptureHook_Texture_{w}_{}", i.map_id), |h: *mut u32| unsafe { h.read_volatile() }));
-        let Some(handle) = handle else { return Ok(()) };
         let fail = |e| format!("No se pudo abrir la imagen del juego ({e}). Tiene que correr en la misma placa de video que Rust Live.");
         let mut src: Option<ID3D11Texture2D> = None;
         unsafe { gpu.dev.OpenSharedResource(HANDLE(handle as usize as _), &mut src) }.map_err(fail)?;
@@ -316,10 +352,7 @@ mod tests {
                     assert!(Instant::now() < limit, "ffplay no abrió");
                     std::thread::sleep(Duration::from_millis(50));
                 };
-                // la segunda vez el gancho ya está adentro
-                [1, 2].map(|_| {
-                    let mut g = Game::new(Hook::attach(window).unwrap(), window);
-                    assert!(taken(window) && Hook::attach(window).is_err(), "dos capturas del mismo juego");
+                let red_and_blue = |g: &mut Game| {
                     let limit = Instant::now() + Duration::from_secs(8);
                     let mut seen = None;
                     while Instant::now() < limit {
@@ -329,18 +362,48 @@ mod tests {
                             let at = |y: usize| <[u8; 4]>::try_from(&px[(y * t.w as usize + 160) * 4..][..4]).unwrap();
                             seen = Some((t.w, t.h, at(40), at(200)));
                             if matches!(seen, Some((320, 240, [250..=255, 0..5, 0..5, 255], [0..5, 0..5, 250..=255, 255]))) {
-                                return (true, seen);
+                                return;
                             }
                         }
                         std::thread::sleep(Duration::from_millis(16));
                     }
-                    (false, seen)
-                })
+                    panic!("{seen:?}");
+                };
+                let game = || Game::new(Hook::attach(window).unwrap(), window);
+                // la segunda vez el gancho ya está adentro
+                for _ in 0..2 {
+                    let (mut first, mut guest) = (game(), game());
+                    assert!(first.hook.mine.is_some() && guest.hook.mine.is_none());
+                    red_and_blue(&mut first);
+                    red_and_blue(&mut guest);
+                    let map = first.opened;
+                    guest.poll(&gpu).unwrap();
+                    assert_eq!(guest.opened, map, "la misma captura para los dos");
+                    // se va el que mira: el otro sigue
+                    drop(guest);
+                    std::thread::sleep(Duration::from_millis(300));
+                    assert!(first.info().and_then(|i| first.texture(&i)).is_some());
+                    // otro que también la usaba se va y la corta: arranca de nuevo
+                    unsafe { SetEvent(raw(&first.hook.mine.as_ref().unwrap().stop)) }.unwrap();
+                    let limit = Instant::now() + Duration::from_secs(8);
+                    while first.opened == map {
+                        assert!(Instant::now() < limit, "no volvió");
+                        first.poll(&gpu).unwrap();
+                        std::thread::sleep(Duration::from_millis(16));
+                    }
+                    // se va el dueño: el que mira se entera, y al engancharse es el nuevo dueño
+                    let mut guest = game();
+                    red_and_blue(&mut guest);
+                    drop(first);
+                    std::thread::sleep(Duration::from_millis(1100));
+                    guest.poll(&gpu).unwrap();
+                    assert!(!guest.still_open());
+                }
             });
             let _ = player.kill();
             let _ = player.wait();
             println!("{driver}: {seen:?}");
-            assert!(seen.is_ok_and(|s| s.iter().all(|s| s.0)), "{driver}");
+            assert!(seen.is_ok(), "{driver}");
         }
     }
 }
