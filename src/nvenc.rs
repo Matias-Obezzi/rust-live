@@ -6,11 +6,13 @@ use mini_nvcodec::nvenc_sys::*;
 use mini_nvcodec::{NvencApi, try_init_nvenc};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
+use parking_lot::Mutex;
 use std::io::{self, Write};
 use std::mem::zeroed;
 use std::ptr::null_mut;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::mpsc::SyncSender;
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
 use windows::core::Interface;
 
@@ -27,7 +29,7 @@ pub enum Rate {
     Quality(u32),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Config {
     pub hevc: bool,
     pub rate: Rate,
@@ -39,6 +41,29 @@ const B_FRAMES: u32 = 2;
 const AHEAD: usize = 4;
 
 type Res<T> = Result<T, String>;
+
+/// Una salida que recibe el video. Cada una lleva su reloj: puede sumarse, pausar e irse sin que las otras se enteren.
+pub struct Sink {
+    ts: Mutex<Ts>,
+    tx: SyncSender<Res<Vec<u8>>>,
+}
+
+pub type Sinks = Arc<Vec<Arc<Sink>>>;
+
+impl Sink {
+    pub fn new(hevc: bool, tx: SyncSender<Res<Vec<u8>>>) -> Arc<Sink> {
+        Arc::new(Sink { ts: Mutex::new(Ts::new(hevc)), tx })
+    }
+    /// El codificador se rompió: no va a llegar más nada.
+    pub fn fail(&self, e: &str) {
+        let _ = self.tx.send(Err(e.into()));
+    }
+}
+
+/// Si son las mismas salidas.
+pub fn same(a: &Sinks, b: &Sinks) -> bool {
+    a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| Arc::ptr_eq(a, b))
+}
 
 struct Input {
     reg: NV_ENC_REGISTERED_PTR,
@@ -55,10 +80,11 @@ pub struct Session {
     inputs: HashMap<usize, Input>,
     free: Vec<NV_ENC_OUTPUT_PTR>,
     /// Lo que se mandó y todavía no se escribió. La placa no suelta los primeros hasta tener los cuadros B.
-    pending: VecDeque<(NV_ENC_OUTPUT_PTR, Arc<Nv12>)>,
+    pending: VecDeque<(NV_ENC_OUTPUT_PTR, Arc<Nv12>, Sinks)>,
+    /// Para quién era el último cuadro.
+    last: Option<Sinks>,
     ready: usize,
     sent: u32,
-    ts: Ts,
     _dev: ID3D11Device,
 }
 
@@ -77,7 +103,7 @@ impl Session {
             let opened = (api.nvEncOpenEncodeSessionEx)(&mut p, &mut enc);
             // aunque falle puede dejar algo abierto: de ahí en más lo cierra Drop
             let s = Session {
-                api, enc, cfg, inputs: HashMap::new(), free: vec![], pending: VecDeque::new(), ready: 0, sent: 0, ts: Ts::new(cfg.hevc), _dev: dev,
+                api, enc, cfg, inputs: HashMap::new(), free: vec![], pending: VecDeque::new(), last: None, ready: 0, sent: 0, _dev: dev,
             };
             s.check("abrir", opened)?;
 
@@ -146,8 +172,8 @@ impl Session {
         if r == NVENCSTATUS::SUCCESS { Ok(()) } else { Err(format!("NVENC no pudo {what} (error {})", r.0)) }
     }
 
-    /// Codifica el cuadro y escribe en `out` los que ya estén listos.
-    pub fn push(&mut self, t: &Arc<Nv12>, out: &mut impl Write) -> Res<()> {
+    /// Codifica el cuadro para esas salidas, y entrega los que ya estén listos.
+    pub fn push(&mut self, t: &Arc<Nv12>, to: &Sinks) -> Res<()> {
         let (api, enc, v) = (self.api, self.enc, self.api.created_with);
         unsafe {
             let key = t.tex.as_raw() as usize;
@@ -187,8 +213,13 @@ impl Session {
             (p.inputBuffer, p.outputBitstream) = (i.mapped, bits);
             p.bufferFmt = NV_ENC_BUFFER_FORMAT::NV12;
             p.pictureStruct = NV_ENC_PIC_STRUCT::FRAME;
+            // alguna entró o salió: se corta acá con un cuadro clave. Lo de antes ya no depende de lo que sigue, ni al revés
+            if !self.last.as_ref().is_some_and(|l| same(l, to)) {
+                p.encodePicFlags = NV_ENC_PIC_FLAG_FORCEIDR | NV_ENC_PIC_FLAG_OUTPUT_SPSPPS;
+                self.last = Some(to.clone());
+            }
             self.sent += 1;
-            self.pending.push_back((bits, t.clone()));
+            self.pending.push_back((bits, t.clone(), to.clone()));
             match (api.nvEncEncodePicture)(enc, &mut p) {
                 NVENCSTATUS::SUCCESS => self.ready = self.pending.len(),
                 NVENCSTATUS::ERR_NEED_MORE_INPUT => {}
@@ -196,14 +227,14 @@ impl Session {
             }
         }
         while self.ready > AHEAD {
-            self.take(out)?;
+            self.take()?;
         }
         Ok(())
     }
 
-    /// Escribe el cuadro más viejo. Si la placa no terminó, la espera.
-    fn take(&mut self, out: &mut impl Write) -> Res<()> {
-        let Some((bits, t)) = self.pending.pop_front() else { return Ok(()) };
+    /// Entrega el cuadro más viejo. Si la placa no terminó, la espera.
+    fn take(&mut self) -> Res<()> {
+        let Some((bits, t, to)) = self.pending.pop_front() else { return Ok(()) };
         self.ready -= 1;
         self.free.push(bits);
         unsafe {
@@ -212,11 +243,15 @@ impl Session {
             l.outputBitstream = bits;
             self.check("entregar el cuadro", (self.api.nvEncLockBitstream)(self.enc, &mut l))?;
             let data = std::slice::from_raw_parts(l.bitstreamBufferPtr as *const u8, l.bitstreamSizeInBytes as usize);
-            let written = self.ts.frame(out, data, l.outputTimeStamp, l.pictureType == NV_ENC_PIC_TYPE::IDR, self.cfg.fps);
+            for s in to.iter() {
+                let mut out = Vec::with_capacity(data.len() + data.len() / 32 + 1024);
+                let _ = s.ts.lock().frame(&mut out, data, l.outputTimeStamp, l.pictureType == NV_ENC_PIC_TYPE::IDR, self.cfg.fps);
+                let _ = s.tx.send(Ok(out)); // si esa salida se cayó, las otras siguen
+            }
             let _ = (self.api.nvEncUnlockBitstream)(self.enc, bits);
             self.release(&t);
-            written.map_err(|e| e.to_string())
         }
+        Ok(())
     }
 
     fn release(&mut self, t: &Nv12) {
@@ -228,7 +263,7 @@ impl Session {
     }
 
     /// Saca los últimos cuadros, que esperaban a otros que ya no vienen.
-    pub fn finish(mut self, out: &mut impl Write) -> Res<()> {
+    pub fn finish(mut self) -> Res<()> {
         unsafe {
             let mut p: NV_ENC_PIC_PARAMS = zeroed();
             p.version = self.api.created_with.pic_params_ver();
@@ -237,7 +272,7 @@ impl Session {
         }
         self.ready = self.pending.len();
         while self.ready > 0 {
-            self.take(out)?;
+            self.take()?;
         }
         Ok(())
     }
@@ -249,7 +284,7 @@ impl Drop for Session {
             return;
         }
         unsafe {
-            while let Some((bits, t)) = self.pending.pop_front() {
+            while let Some((bits, t, _)) = self.pending.pop_front() {
                 self.release(&t);
                 self.free.push(bits);
             }
@@ -272,6 +307,8 @@ struct Ts {
     hevc: bool,
     /// Cuadros escritos, que es también el orden en que se decodifican.
     n: u64,
+    /// En qué cuadro del codificador empezó a contar esta salida, sin las pausas.
+    base: u64,
     /// Contador de paquetes de cada canal: tablas y video.
     count: [u8; 2],
     buf: Vec<u8>,
@@ -279,12 +316,17 @@ struct Ts {
 
 impl Ts {
     fn new(hevc: bool) -> Ts {
-        Ts { hevc, n: 0, count: [0; 2], buf: vec![] }
+        Ts { hevc, n: 0, base: 0, count: [0; 2], buf: vec![] }
     }
 
     /// `shown`: qué número de cuadro es en pantalla. Con cuadros B no salen en ese orden.
     fn frame(&mut self, out: &mut impl Write, data: &[u8], shown: u64, key: bool, fps: u32) -> io::Result<()> {
         let at = |n: u64| (n * 90_000 / fps as u64) & 0x1_FFFF_FFFF;
+        // al llegar un cuadro clave ya salieron todos los de antes: ahí los dos relojes se emparejan
+        if key {
+            self.base = shown - self.n;
+        }
+        let shown = shown - self.base;
         let (pts, dts) = (at(shown + B_FRAMES as u64), at(self.n));
         self.n += 1;
         self.buf.clear();
@@ -389,7 +431,12 @@ mod tests {
         }
         let pool: Vec<_> = (0..12).map(|_| Arc::new(g.nv12(320, 180).unwrap())).collect();
         for (hevc, rate) in [(false, Rate::Cbr(2000)), (false, Rate::Quality(20)), (true, Rate::Quality(20))] {
-            let (mut s, mut out, mut n) = (Session::open(&pool[0], Config { hevc, rate, fps: 60 }).unwrap(), vec![], 0);
+            let mut s = Session::open(&pool[0], Config { hevc, rate, fps: 60 }).unwrap();
+            // la segunda entra tarde, pausa, vuelve y se va antes
+            let late = |n: i32| (37..61).contains(&n) || (80..113).contains(&n);
+            let (sinks, outs): (Vec<_>, Vec<_>) = (0..2).map(|_| std::sync::mpsc::sync_channel(1000)).map(|(tx, rx)| (Sink::new(hevc, tx), rx)).unzip();
+            let (one, both) = (Arc::new(sinks[..1].to_vec()), Arc::new(sinks));
+            let mut n = 0;
             while n < 150 {
                 let t = pool.iter().find(|t| Arc::strong_count(t) == 1).expect("no devuelve las texturas");
                 unsafe {
@@ -398,21 +445,27 @@ mod tests {
                 }
                 // uno de cada diez dura dos, como cuando el motor se atrasa
                 for _ in 0..1 + (n % 10 == 0) as u32 {
-                    s.push(t, &mut out).unwrap();
+                    s.push(t, if late(n) { &both } else { &one }).unwrap();
                     n += 1;
                 }
             }
-            s.finish(&mut out).unwrap();
-            let path = crate::model::data_dir().join(format!("nvenc-{hevc}-{}.ts", rate == Rate::Quality(20)));
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, &out).unwrap();
-            let r = crate::output::tool("ffmpeg").args(["-v", "error", "-i"]).arg(&path).args(["-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "nv12", "-"]).output().unwrap();
-            let _ = std::fs::remove_file(&path);
-            assert!(r.stderr.is_empty(), "{}", String::from_utf8_lossy(&r.stderr));
-            let luma: Vec<i32> = r.stdout.chunks_exact(320 * 180 * 3 / 2).map(|f| f[320 * 90 + 160] as i32).collect();
-            assert_eq!(luma.len(), n as usize);
-            for (i, y) in luma.iter().enumerate() {
-                assert!((y - 40 - i as i32).abs() <= 3, "{hevc} {rate:?}: el cuadro {i} salió con {y}");
+            s.finish().unwrap();
+            drop((one, both));
+            for (who, out) in outs.into_iter().enumerate() {
+                let out: Vec<u8> = out.into_iter().flat_map(|b| b.unwrap()).collect();
+                let path = crate::model::data_dir().join(format!("nvenc-{hevc}-{}-{who}.ts", rate == Rate::Quality(20)));
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, &out).unwrap();
+                // a velocidad fija: un hueco o un salto en el reloj agregaría o sacaría cuadros
+                let r = crate::output::tool("ffmpeg").args(["-v", "error", "-i"]).arg(&path).args(["-fps_mode", "cfr", "-r", "60", "-f", "rawvideo", "-pix_fmt", "nv12", "-"]).output().unwrap();
+                let _ = std::fs::remove_file(&path);
+                assert!(r.stderr.is_empty(), "{}", String::from_utf8_lossy(&r.stderr));
+                let luma: Vec<i32> = r.stdout.chunks_exact(320 * 180 * 3 / 2).map(|f| f[320 * 90 + 160] as i32).collect();
+                let want: Vec<i32> = (0..n).filter(|i| who == 0 || late(*i)).collect();
+                assert_eq!(luma.len(), want.len(), "{hevc} {rate:?} salida {who}");
+                for (i, y) in want.iter().zip(&luma) {
+                    assert!((y - 40 - i).abs() <= 3, "{hevc} {rate:?}, salida {who}: el cuadro {i} salió con {y}");
+                }
             }
         }
     }
