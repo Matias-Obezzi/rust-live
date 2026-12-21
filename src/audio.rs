@@ -1,5 +1,5 @@
 //! Captura de audio (WASAPI), mezclador de 6 pistas y monitoreo.
-use crate::dsp::{BLOCK, State, db};
+use crate::dsp::{BLOCK, Limiter, State, db};
 use crate::model::{Id, Kind, Monitor, Transition, TransitionKind};
 use crate::{Cmd, Shared, safe, win};
 use std::collections::{HashMap, VecDeque};
@@ -242,6 +242,7 @@ pub struct Mixer {
     strips: HashMap<Id, Strip>,
     speaker: Option<Speaker>,
     stinger: Vec<f32>,
+    limiters: [Limiter; TRACKS],
 }
 
 impl Mixer {
@@ -330,7 +331,7 @@ impl Mixer {
             f.pull(&mut self.stinger, 0);
             mix.iter_mut().for_each(|t| add(t, &self.stinger));
         }
-        mix.iter_mut().flatten().for_each(|s| *s = s.clamp(-1., 1.));
+        self.limiters.iter_mut().zip(&mut mix).for_each(|(l, t)| l.process(t));
 
         if !monitoring {
             self.speaker = None;

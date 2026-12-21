@@ -7,7 +7,7 @@ Estudio de streaming y grabación para Windows 10/11, hecho en Rust: escenas, mu
 - **Efectos de video** de OBS: LUT, croma, clave de color, clave luma, corrección de color, desplazamiento, enfoque, escala, máscara,
   mapeo HDR, recorte, retardo de procesamiento y de video. También por escena, con modos de mezcla por fuente.
 - **Efectos de sonido** de OBS: RNNoise, puerta de ruido, ganancia, compresor (con sidechain), limitador, expansor, compresor ascendente,
-  ecualizador de 3 bandas, invertir polaridad y plugins VST 2.
+  ecualizador de 3 bandas, invertir polaridad y plugins VST 2. La mezcla lleva siempre un limitador: si todo suena junto, no distorsiona.
 - **Transiciones**: corte, desvanecimiento, deslizar, barrer, por color, por luma y con video (stinger).
 - **Salidas**: transmisión, grabación con hasta 6 pistas, guardar los últimos segundos, pista VOD aparte para Twitch y proyector.
 - **En vivo**: multistream, delay a demanda, chat unificado, bot, título y categoría, y pantallas con chat, alertas y metas para tus escenas.

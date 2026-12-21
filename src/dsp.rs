@@ -1,4 +1,5 @@
 //! Filtros de audio. Trabajan en bloques de 10 ms, estéreo intercalado a 48 kHz.
+use std::collections::VecDeque;
 use crate::model::{AudioFx, Detector, Id};
 use crate::vst::Vst;
 use nnnoiseless::DenoiseState;
@@ -182,6 +183,57 @@ impl State {
     }
 }
 
+/// Hasta dónde llega la mezcla: -1 dB. El AAC se pasa un poco al reconstruir la onda, y necesita ese margen.
+pub const CEILING: f32 = 0.891_25;
+/// 5 ms: cuánto mira hacia adelante, y lo que se atrasa el audio.
+const AHEAD: usize = 240;
+
+/// El limitador del final. Varias fuentes juntas pasan del máximo aunque ninguna lo haga sola: baja el volumen antes de que
+/// llegue el pico, en vez de cortarle la punta a la onda, que se oye como distorsión.
+pub struct Limiter {
+    late: VecDeque<[f32; 2]>,
+    /// Los volúmenes de los últimos cuadros, y su suma: el promedio es una rampa que llega justo a tiempo.
+    gains: VecDeque<f64>,
+    sum: f64,
+    /// Lo que hay que bajar por cada pico que sigue adelante, del más fuerte al último.
+    peaks: VecDeque<(u64, f64)>,
+    env: f64,
+    n: u64,
+}
+
+impl Default for Limiter {
+    fn default() -> Limiter {
+        Limiter { late: vec![[0.; 2]; AHEAD - 1].into(), gains: vec![1.; AHEAD].into(), sum: AHEAD as f64, peaks: VecDeque::new(), env: 1., n: 0 }
+    }
+}
+
+impl Limiter {
+    pub fn process(&mut self, buf: &mut [f32]) {
+        let back = 1. - (-1. / (0.08 * RATE as f64)).exp(); // vuelve en unos 80 ms
+        for f in buf.chunks_exact_mut(2) {
+            let need = (CEILING / f[0].abs().max(f[1].abs()).max(CEILING)) as f64;
+            while self.peaks.back().is_some_and(|p| p.1 >= need) {
+                self.peaks.pop_back();
+            }
+            self.peaks.push_back((self.n, need));
+            if self.peaks[0].0 + AHEAD as u64 <= self.n {
+                self.peaks.pop_front();
+            }
+            self.n += 1;
+            let low = self.peaks[0].1;
+            self.env = if low < self.env { low } else { self.env + (low - self.env) * back };
+            if self.env > 0.9999 {
+                self.env = low;
+            }
+            self.gains.push_back(self.env);
+            self.sum += self.env - self.gains.pop_front().unwrap();
+            self.late.push_back([f[0], f[1]]);
+            let g = (self.sum / AHEAD as f64) as f32;
+            *<&mut [f32; 2]>::try_from(f).unwrap() = self.late.pop_front().unwrap().map(|s| (s * g).clamp(-CEILING, CEILING));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,6 +278,43 @@ mod tests {
         let u = AudioFx::Upward { ratio: 0.5, threshold: -20., attack: 10., release: 50., gain: 0., detector: Detector::Peak, knee: 10. };
         near(run(u.clone(), 1000., db(-40.)), -30., 1.);
         near(run(u, 1000., db(-5.)), -5., 0.3);
+    }
+
+    #[test]
+    fn limiter_holds_the_mix_without_bending_it() {
+        let wave = |v: f32, n: usize| -> Vec<f32> { (0..n).flat_map(|i| [(i as f32 * 0.0576).sin() * v; 2]).collect() }; // 440 Hz
+        let run = |sig: &[f32]| {
+            let (mut l, mut out) = (Limiter::default(), sig.to_vec());
+            out.chunks_mut(BLOCK).for_each(|b| l.process(b));
+            out
+        };
+        // lo que entra bien sale igual, 5 ms después
+        let quiet = wave(0.85, 9600);
+        assert_eq!(run(&quiet)[(AHEAD - 1) * 2..], quiet[..quiet.len() - (AHEAD - 1) * 2]);
+        // de golpe al triple y de vuelta: nunca se pasa, y no hace falta cortar ninguna punta
+        let mut sig = wave(0.3, 4800);
+        sig.extend(wave(3., 9600));
+        sig.extend(wave(0.3, 48000));
+        let out = run(&sig);
+        assert!(out.iter().all(|s| s.abs() <= CEILING));
+        // la distorsión: lo que sobra al sacarle el seno puro, en la parte fuerte y ya estable
+        let part: Vec<f32> = out[2 * 9600..2 * 14400].iter().step_by(2).copied().collect();
+        let (mut a, mut b) = (0f64, 0f64);
+        for (i, s) in part.iter().enumerate() {
+            let w = i as f64 * 0.0576;
+            (a, b) = (a + *s as f64 * w.sin(), b + *s as f64 * w.cos());
+        }
+        let (a, b) = (a * 2. / part.len() as f64, b * 2. / part.len() as f64);
+        let rest = part.iter().enumerate().map(|(i, s)| (*s as f64 - a * (i as f64 * 0.0576).sin() - b * (i as f64 * 0.0576).cos()).powi(2)).sum::<f64>() / part.len() as f64;
+        let thd = 10. * (rest / ((a * a + b * b) / 2.)).log10();
+        println!("VER distorsion {thd:.1} dB, nivel {:.2}", (a * a + b * b).sqrt());
+        assert!(thd < -30., "{thd}"); // cortando la punta da -7
+        // y después vuelve a su volumen
+        let end = out[out.len() - 9600..].iter().fold(0f32, |m, s| m.max(s.abs()));
+        assert!((end - 0.3).abs() < 0.001, "{end}");
+        let t = std::time::Instant::now();
+        run(&wave(0.5, 480_000));
+        println!("VER 10 s de audio en {:?}", t.elapsed());
     }
 
     #[test]
