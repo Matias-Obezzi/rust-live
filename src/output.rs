@@ -337,16 +337,18 @@ impl Output {
 struct Coder {
     cfg: nvenc::Config,
     size: (u32, u32),
+    /// Del lienzo vertical.
+    up: bool,
     tx: SyncSender<(Arc<Nv12>, Vec<(Sinks, u32)>)>,
     /// Cuadros que todavía no pudo tomar, y para quién eran.
     owed: Vec<(Sinks, u32)>,
 }
 
 impl Coder {
-    fn new(cfg: nvenc::Config, size: (u32, u32)) -> Coder {
+    fn new(cfg: nvenc::Config, size: (u32, u32), up: bool) -> Coder {
         let (tx, rx) = sync_channel(cfg.fps as usize / 2 + 1);
         std::thread::spawn(move || encode(rx, cfg));
-        Coder { cfg, size, tx, owed: vec![] }
+        Coder { cfg, size, up, tx, owed: vec![] }
     }
 
     fn video(&mut self, t: &Arc<Nv12>, times: u32, to: Vec<Arc<Sink>>) -> Result<(), TrySendError<()>> {
@@ -480,6 +482,8 @@ pub fn save_replay(ring: &Path, seconds: u32, dir: &Path) -> Result<PathBuf, Str
 #[derive(Default)]
 pub struct Outputs {
     pub stream: Option<Output>,
+    /// La del lienzo vertical.
+    pub vertical: Option<Output>,
     pub record: Option<Output>,
     pub replay: Option<Output>,
     pub paused: bool,
@@ -491,30 +495,38 @@ pub struct Outputs {
 
 impl Outputs {
     pub fn any(&self) -> bool {
-        self.stream.is_some() || self.record.is_some() || self.replay.is_some()
+        self.all().into_iter().any(Option::is_some)
+    }
+    fn all(&self) -> [&Option<Output>; 4] {
+        [&self.stream, &self.record, &self.replay, &self.vertical]
+    }
+    /// Las que llevan el lienzo vertical, o las otras.
+    fn of(&self, up: bool) -> impl Iterator<Item = &Output> {
+        let [a, b, c, v] = self.all();
+        if up { [v, &None, &None] } else { [a, b, c] }.into_iter().flatten()
     }
     /// Cuadros que los codificadores no llegaron a tomar.
     pub fn skipped(&self) -> u64 {
-        [&self.stream, &self.record, &self.replay].into_iter().flatten().map(|o| o.stats.lock().skipped).sum()
+        self.all().into_iter().flatten().map(|o| o.stats.lock().skipped).sum()
     }
     /// Si alguna quiere el video en la placa, y si alguna lo quiere por memoria.
-    pub fn wants(&self) -> (bool, bool) {
-        let all = [&self.stream, &self.record, &self.replay];
-        let has = |direct| all.iter().any(|o| o.as_ref().is_some_and(|o| o.direct.is_some() == direct));
+    pub fn wants(&self, up: bool) -> (bool, bool) {
+        let has = |direct| self.of(up).any(|o| o.direct.is_some() == direct);
         (has(true), has(false))
     }
-    fn each(&mut self) -> impl Iterator<Item = &mut Output> {
+    fn each(&mut self, up: bool) -> impl Iterator<Item = &mut Output> {
         let record = if self.paused { None } else { self.record.as_mut() };
-        self.stream.as_mut().into_iter().chain(record).chain(self.replay.as_mut())
+        let flat = if up { [None, None, None] } else { [self.stream.as_mut(), record, self.replay.as_mut()] };
+        flat.into_iter().flatten().chain(self.vertical.as_mut().filter(|_| up))
     }
-    pub fn video(&mut self, f: &Frame, times: u32) {
+    pub fn video(&mut self, f: &Frame, times: u32, up: bool) {
         let t = match f {
-            Frame::Memory(px) => return self.each().for_each(|o| o.raw_video(px, times)),
+            Frame::Memory(px) => return self.each(up).for_each(|o| o.raw_video(px, times)),
             Frame::Gpu(t) => t,
         };
         let size = (t.w, t.h);
         let mut groups: Vec<(nvenc::Config, Vec<Arc<Sink>>)> = vec![];
-        for o in self.each().filter(|o| o.size == size) {
+        for o in self.each(up).filter(|o| o.size == size) {
             let Some((cfg, sink)) = o.direct.clone() else { continue };
             o.roll(times);
             match groups.iter_mut().find(|g| g.0 == cfg) {
@@ -523,14 +535,14 @@ impl Outputs {
             }
         }
         for (cfg, to) in groups {
-            let i = self.coders.iter().position(|c| (c.cfg, c.size) == (cfg, size)).unwrap_or_else(|| {
-                self.coders.push(Coder::new(cfg, size));
+            let i = self.coders.iter().position(|c| (c.cfg, c.size, c.up) == (cfg, size, up)).unwrap_or_else(|| {
+                self.coders.push(Coder::new(cfg, size, up));
                 self.coders.len() - 1
             });
             match self.coders[i].video(t, times, to) {
                 Ok(()) => {}
                 Err(TrySendError::Full(())) => {
-                    self.each().filter(|o| o.size == size && o.direct.as_ref().is_some_and(|d| d.0 == cfg)).for_each(|o| o.stats.lock().skipped += times as u64)
+                    self.each(up).filter(|o| o.size == size && o.direct.as_ref().is_some_and(|d| d.0 == cfg)).for_each(|o| o.stats.lock().skipped += times as u64)
                 }
                 Err(TrySendError::Disconnected(())) => drop(self.coders.remove(i)),
             }
@@ -538,12 +550,14 @@ impl Outputs {
         self.tidy();
     }
     pub fn audio(&mut self, mix: &Mix) {
-        self.each().for_each(|o| o.audio(mix));
+        self.each(false).for_each(|o| o.audio(mix));
+        self.each(true).for_each(|o| o.audio(mix));
     }
     /// Un codificador que ya no usa nadie entrega lo que le queda y se cierra.
     fn tidy(&mut self) {
-        let all = [&self.stream, &self.record, &self.replay];
-        self.coders.retain(|c| all.iter().copied().flatten().any(|o| o.size == c.size && o.direct.as_ref().is_some_and(|d| d.0 == c.cfg)));
+        let mut coders = std::mem::take(&mut self.coders);
+        coders.retain(|c| self.of(c.up).any(|o| o.size == c.size && o.direct.as_ref().is_some_and(|d| d.0 == c.cfg)));
+        self.coders = coders;
     }
     /// `o` ya tiene que estar afuera de acá.
     pub fn close(&mut self, o: Option<Output>) {
@@ -557,7 +571,7 @@ impl Outputs {
     }
     /// Al salir: corta todo. Hay que esperar lo que devuelve para que las grabaciones queden enteras.
     pub fn close_all(&mut self) -> Vec<JoinHandle<()>> {
-        for o in [self.stream.take(), self.record.take(), self.replay.take()] {
+        for o in [self.stream.take(), self.vertical.take(), self.record.take(), self.replay.take()] {
             self.close(o);
         }
         std::mem::take(&mut self.closing)
@@ -609,7 +623,7 @@ mod tests {
                 g.ctx.ClearRenderTargetView(&t.planes[0], &[if flash(k) { 0.9 } else { 0.1 }, 0., 0., 0.]);
                 g.ctx.ClearRenderTargetView(&t.planes[1], &[0.5, 0.5, 0., 0.]);
             }
-            o.video(&Frame::Gpu(t.clone()), 1);
+            o.video(&Frame::Gpu(t.clone()), 1, false);
             assert_eq!(o.coders.len(), 1, "un solo codificador para los dos");
             while heard < (k + 1) * 800 {
                 let mut mix = Box::new([[0.; BLOCK]; TRACKS]);

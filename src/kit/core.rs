@@ -14,7 +14,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 
@@ -23,6 +23,18 @@ const HOLD_MAX: f64 = 180.;
 
 fn dests(cfg: &Value) -> &[Value] {
     cfg["destinations"].as_array().map_or(&[], Vec::as_slice)
+}
+
+fn is_vertical(d: &Value) -> bool {
+    d["vertical"] == true
+}
+
+/// La misma config con las medidas del video vertical, si se usa.
+fn upright(cfg: &Value) -> Option<Value> {
+    let v = cfg["vertical"].as_object()?;
+    let mut c = cfg.clone();
+    v.iter().for_each(|(k, v)| c[k] = v.clone());
+    Some(c)
 }
 
 fn enabled(d: &Value) -> bool {
@@ -86,6 +98,8 @@ struct State {
     on_air: bool,
     sign: Vec<Tag>,
     hold: Option<Hold>,
+    /// La vertical: si no hay con qué tapar el delay se queda quieta. Mostrar el vivo delataría lo que la otra atrasa.
+    never_live: bool,
 }
 
 impl State {
@@ -120,6 +134,11 @@ impl State {
         }
         // vuelve al cuadro clave más nuevo que tenga al menos esos segundos (o al más viejo que haya)
         let keys: Vec<usize> = (0..self.hist.len()).filter(|i| self.hist[*i].tag.part == Part::Key).collect();
+        if keys.is_empty() && self.never_live {
+            self.delay = self.seconds;
+            out.extend(self.live_headers());
+            return log("La salida vertical espera quieta el delay.");
+        }
         let Some(&i) = keys.iter().rev().find(|i| self.hist[**i].at <= now - self.seconds).or(keys.first()) else {
             return log("Todavía no hay nada guardado para repetir.");
         };
@@ -284,7 +303,12 @@ type Outs = Arc<Vec<(String, Arc<Output>)>>;
 
 #[derive(Default)]
 pub struct Core {
-    cfg: Mutex<Value>,
+    /// La misma para los dos.
+    cfg: Arc<Mutex<Value>>,
+    /// El otro puente, el del video vertical: igual a este, con su entrada y sus destinos. Lo tiene solo el principal.
+    tall: OnceLock<Arc<Core>>,
+    /// Y en el vertical, el principal.
+    main: OnceLock<Weak<Core>>,
     st: Mutex<State>,
     cv: Condvar,
     emitter: Mutex<Emitter>,
@@ -309,10 +333,36 @@ pub struct Core {
 
 impl Core {
     fn new(cfg: Value) -> Arc<Core> {
-        let c = Core { test: Mutex::new(json!({ "estado": "" })), cfg: Mutex::new(cfg), ..Default::default() };
+        let c = Core { test: Mutex::new(json!({ "estado": "" })), cfg: Arc::new(Mutex::new(cfg)), ..Default::default() };
         c.tune();
         c.sync();
         Arc::new(c)
+    }
+
+    /// Le suma el puente del video vertical.
+    fn stand_up(self: &Arc<Core>) -> Arc<Core> {
+        let t = Arc::new(Core { cfg: self.cfg.clone(), main: Arc::downgrade(self).into(), ..Default::default() });
+        t.st.lock().never_live = true;
+        t.tune();
+        t.sync();
+        let _ = self.tall.set(t.clone());
+        t
+    }
+
+    /// El puente que manda a ese destino.
+    fn of(&self, d: &Value) -> &Core {
+        self.tall.get().filter(|_| is_vertical(d)).map_or(self, |t| t)
+    }
+
+    fn sync_all(&self) {
+        self.sync();
+        self.tall.get().inspect(|t| t.sync());
+    }
+
+    /// El atraso que tiene, o que va a tener apenas termine el video de espera.
+    fn behind(&self) -> f64 {
+        let s = self.st.lock();
+        if s.filling || self.delay_again.load(SeqCst) { s.seconds } else { s.delay }
     }
 
     /// Pasa a la máquina de estados lo que usa de la config.
@@ -323,8 +373,17 @@ impl Core {
     }
 
     fn request(&self, w: Want) {
-        self.st.lock().want = Some(w);
+        let mut s = self.st.lock();
+        // los dos tienen que hacer lo mismo, aunque uno estuviera distinto
+        let w = match w {
+            Want::Toggle if s.filling || s.delay > 0. => Want::Live,
+            Want::Toggle => Want::Delay,
+            w => w,
+        };
+        s.want = Some(w);
+        drop(s);
         self.cv.notify_one();
+        self.tall.get().inspect(|t| t.request(w));
     }
 
     fn save(&self) -> Res<()> {
@@ -337,7 +396,7 @@ impl Core {
     }
 
     fn sending(&self) -> bool {
-        self.outs().iter().any(|(_, o)| o.running())
+        self.outs().iter().any(|(_, o)| o.running()) || self.tall.get().is_some_and(|t| t.sending())
     }
 
     /// Arranca o para destinos según la config; se puede llamar con el stream andando.
@@ -347,7 +406,7 @@ impl Core {
         let cut = self.prio.lock().cut.clone();
         let old = self.outs();
         let mut list = vec![];
-        for d in dests(&cfg).iter().filter(|d| enabled(d)) {
+        for d in dests(&cfg).iter().filter(|d| enabled(d) && is_vertical(d) == self.main.get().is_some()) {
             let (id, url) = (str_of(d, "id").to_string(), dest_url(d));
             let kbps = cut.get(&id).copied().unwrap_or_else(|| num(&d["bitrate"])); // lo bajado por la prioridad manda
             let o = match old.iter().find(|(i, _)| *i == id).map(|(_, o)| o.clone()) {
@@ -400,11 +459,24 @@ impl Core {
         }
     }
 
+    /// El video vertical se usa: el estudio lo manda y alguien lo quiere.
+    fn wanted(&self) -> bool {
+        let cfg = self.cfg.lock();
+        cfg["vertical"].is_object() && dests(&cfg).iter().any(|d| enabled(d) && is_vertical(d))
+    }
+
     /// Recibe el stream. ffmpeg hace de servidor RTMP: si se cae, se levanta otro.
     fn receive(&self) {
-        let first = num(&self.cfg.lock()["listen_port"]).clamp(1, 65000) as u16;
+        let tall = self.main.get().is_some();
+        // lejos del otro: buscando un puerto libre a la vez podrían elegir el mismo
+        let first = num(&self.cfg.lock()["listen_port"]).clamp(1, 65000) as u16 + if tall { 100 } else { 0 };
         let mut told = false;
         loop {
+            if tall && !self.wanted() {
+                self.port.store(0, SeqCst);
+                std::thread::sleep(Duration::from_secs(1));
+                continue;
+            }
             if !has_ffmpeg() {
                 if !std::mem::replace(&mut told, true) {
                     log("Falta ffmpeg: winget install ffmpeg. Apenas esté, sigue solo.");
@@ -434,8 +506,15 @@ impl Core {
             for t in Reader::new(BufReader::with_capacity(1 << 16, out)).into_iter().flatten() {
                 self.received.fetch_add(t.data.len() as u64 + 15, SeqCst);
                 if !std::mem::replace(&mut connected, true) {
-                    log("Entrada conectada.");
-                    self.st.lock().connected = true;
+                    log(if tall { "Entrada vertical conectada." } else { "Entrada conectada." });
+                    // si el horizontal ya va con delay, el vertical entra igual de atrasado
+                    let late = self.main.get().and_then(Weak::upgrade).map_or(0., |m| m.behind());
+                    let mut s = self.st.lock();
+                    if late > 0. && !s.filling && s.delay == 0. {
+                        s.delay = late;
+                    }
+                    s.connected = true;
+                    drop(s);
                     self.previews[0].stop(); // los tiempos vuelven a 0: decodificador nuevo
                 }
                 if t.part == Part::Skip {
@@ -643,15 +722,17 @@ impl Core {
     fn status(&self) -> Value {
         let mut s = self.brief();
         let cfg = self.cfg.lock().clone();
-        let (outs, input) = (self.outs(), self.in_kbps.load(SeqCst));
-        let cut = self.prio.lock().cut.clone();
+        let input = self.in_kbps.load(SeqCst);
+        s["vertical_port"] = self.tall.get().map_or(0, |t| t.port.load(SeqCst)).into();
         (s["sending"], s["ffmpeg"], s["port"]) = (self.sending().into(), has_ffmpeg().into(), self.port.load(SeqCst).into());
         s["destinations"] = dests(&cfg)
             .iter()
             .map(|d| {
                 let id = str_of(d, "id");
+                let c = self.of(d);
+                let (outs, input, cut) = (c.outs(), c.in_kbps.load(SeqCst), c.prio.lock().cut.clone());
                 let mut v = json!({ "id": id, "name": d["name"], "url": d["url"], "enabled": enabled(d), "bitrate": num(&d["bitrate"]),
-                                    "bajado": cut.get(id).copied().unwrap_or(0), "state": "off", "error": "" });
+                                    "bajado": cut.get(id).copied().unwrap_or(0), "state": "off", "error": "", "vertical": is_vertical(d) });
                 if let Some((_, o)) = outs.iter().find(|(i, _)| i == id) {
                     let (state, error) = o.state();
                     let late = if input > 0 && state == "live" { round1(o.pending.load(SeqCst) as f64 / (input as f64 * 125.)) } else { 0. };
@@ -679,9 +760,12 @@ impl Core {
             json!(["Núcleo de transmisión", "Recibe el stream, guarda el delay y manda a cada plataforma", std::process::id(), null]),
             json!(["Recepción", "ffmpeg que recibe el stream del estudio", alive(&self.ingest.lock()), self.received.load(SeqCst)]),
         ];
-        let (cfg, outs) = (self.cfg.lock().clone(), self.outs());
+        if let Some(pid) = self.tall.get().and_then(|t| alive(&t.ingest.lock())) {
+            l.push(json!(["Recepción vertical", "ffmpeg que recibe el video vertical del estudio", pid, null]));
+        }
+        let cfg = self.cfg.lock().clone();
         for d in dests(&cfg) {
-            if let Some((_, o)) = outs.iter().find(|(id, _)| id == str_of(d, "id")) {
+            if let Some((_, o)) = self.of(d).outs().iter().find(|(id, _)| id == str_of(d, "id")) {
                 let name = format!("Envío a {}", str_of(d, "name"));
                 l.push(json!([name, "ffmpeg que manda el stream a la plataforma", o.pid(), o.sent.load(SeqCst)]));
             }
@@ -706,12 +790,20 @@ impl Core {
             let r = safe::catch(|| -> Res<()> {
                 let mut cfg = me.cfg.lock().clone();
                 merge(&mut cfg, &changes);
-                let (filler, sign) = (make_filler(&cfg, "filler")?, make_hold(&cfg));
+                let (filler, sign) = (make_filler(&cfg, "filler")?, make_hold(&cfg, "ya-volvemos"));
+                let up = upright(&cfg).map(|c| Ok::<_, String>((make_filler(&c, "filler-vertical")?, make_hold(&c, "ya-volvemos-vertical")))).transpose()?;
                 merge(&mut me.cfg.lock(), &changes);
                 let mut s = me.st.lock();
                 (s.next_filler, s.sign) = (Some(filler), sign);
                 drop(s);
                 me.tune();
+                if let Some(t) = me.tall.get() {
+                    if let Some((filler, sign)) = up {
+                        let mut s = t.st.lock();
+                        (s.next_filler, s.sign) = (Some(filler), sign);
+                    }
+                    t.tune();
+                }
                 me.save()
             });
             *me.busy.lock() = r.unwrap_or(Err("No se pudo preparar el video: quedó en el log.".into())).err().unwrap_or_default();
@@ -720,17 +812,22 @@ impl Core {
     }
 
     /// El estudio avisa que sale al aire o que corta, y con qué medidas.
-    fn studio(self: &Arc<Core>, v: &Value) {
+    fn studio(self: &Arc<Core>, v: &Value) -> Res<()> {
         if let Some(on) = v["on"].as_bool() {
             self.st.lock().on_air = on;
+            self.tall.get().inspect(|t| t.st.lock().on_air = on && v["vertical"].is_object());
         }
-        const KEYS: [&str; 3] = ["resolution", "fps", "video_bitrate_kbps"];
+        if !v["vertical"].is_object() {
+            self.cfg.lock()["vertical"] = Value::Null;
+        }
+        const KEYS: [&str; 4] = ["resolution", "fps", "video_bitrate_kbps", "vertical"];
         let cfg = self.cfg.lock().clone();
         if KEYS.iter().any(|k| !v[k].is_null() && v[k] != cfg[k]) {
             let mut c = json!({});
-            KEYS.iter().for_each(|k| c[k] = v[k].clone());
-            let _ = self.apply(c); // si justo se está armando otro, lo vuelve a pedir en el próximo aviso
+            KEYS.iter().filter(|k| !v[k].is_null()).for_each(|k| c[k] = v[k].clone());
+            self.apply(c)?; // si justo se está armando otro, el estudio avisa de nuevo enseguida
         }
+        Ok(())
     }
 
     fn settings(self: &Arc<Core>, s: &Value) -> Res<Value> {
@@ -798,7 +895,7 @@ impl Core {
                 if !good_key(&key) {
                     return Err(BAD_KEY.into());
                 }
-                let d = json!({ "id": short_id(), "name": name, "url": url, "key": key, "enabled": true });
+                let d = json!({ "id": short_id(), "name": name, "url": url, "key": key, "enabled": true, "vertical": s["vertical"] == true });
                 cfg["destinations"].as_array_mut().unwrap().push(d);
             }
             ("prioridad", _) => {
@@ -826,7 +923,7 @@ impl Core {
                     return Err("El bitrate tiene que estar entre 500 y 20000 kbps (o 0: lo que manda OBS).".into());
                 }
                 cfg["destinations"][i]["bitrate"] = k.into();
-                self.prio.lock().cut.remove(str_of(s, "id")); // lo que se elige a mano manda sobre lo que bajó la prioridad
+                self.of(&cfg["destinations"][i]).prio.lock().cut.remove(str_of(s, "id")); // lo que se elige a mano manda sobre lo que bajó la prioridad
             }
             ("update", Some(i)) => {
                 // otra clave (o URL) sin quitarlo: si estaba transmitiendo, se reconecta solo ese destino
@@ -839,6 +936,9 @@ impl Core {
                     return Err(BAD_KEY.into());
                 }
                 d["url"] = url.into();
+                if let Some(v) = s["vertical"].as_bool() {
+                    d["vertical"] = v.into();
+                }
                 if !key.is_empty() {
                     d["key"] = key.into(); // vacía: queda la que estaba
                 }
@@ -847,7 +947,7 @@ impl Core {
         }
         drop(guard);
         self.save()?;
-        self.sync();
+        self.sync_all();
         Ok(json!({}))
     }
 
@@ -882,6 +982,7 @@ impl Core {
                 Reply::json(json!({}))
             }
             ("POST", "/salir") => {
+                self.tall.get().inspect(|t| t.outs().iter().for_each(|(_, o)| o.close()));
                 self.outs().iter().for_each(|(_, o)| o.close()); // bien cerrados: la plataforma suelta la clave
                 Reply::json(json!({}))
             }
@@ -903,10 +1004,7 @@ impl Core {
                 };
                 match p.as_str() {
                     "/api/settings" => self.settings(&s).into(),
-                    "/nucleo/estudio" => {
-                        self.studio(&s);
-                        Reply::json(json!({}))
-                    }
+                    "/nucleo/estudio" => self.studio(&s).map(|_| json!({})).into(),
                     "/nucleo/importar" => {
                         if self.st.lock().connected || self.sending() {
                             return Reply::error("Cortá la transmisión antes de traer los datos.");
@@ -1001,10 +1099,12 @@ pub fn main(recovered: bool) {
         let _ = crate::output::FFMPEG.set(f.into());
     }
     let core = Core::new(cfg);
+    let tall = core.stand_up();
     if recovered {
         let was = read_json(&dir().join("nucleo-estado.json")).unwrap_or_default();
         core.delay_again.store(was["delay"] == true, SeqCst);
         core.st.lock().on_air = was["al_aire"] == true;
+        tall.st.lock().on_air = was["al_aire"] == true;
     }
     if let Err(e) = core.save() {
         log(&e);
@@ -1015,6 +1115,12 @@ pub fn main(recovered: bool) {
     let each: [(&str, fn(&Core)); 4] = [("Recepción", Core::receive), ("Envío", Core::run), ("Medición", Core::measure), ("Estado", Core::remember)];
     for (name, f) in each {
         let c = core.clone();
+        safe::keep(name, move || f(&c));
+    }
+    // shortcut: la prioridad de cada puente mira solo los suyos: un vertical que se atrasa no baja a los horizontales, ni al revés
+    let each: [(&str, fn(&Core)); 3] = [("Recepción vertical", Core::receive), ("Envío vertical", Core::run), ("Medición vertical", Core::measure)];
+    for (name, f) in each {
+        let c = tall.clone();
         safe::keep(name, move || f(&c));
     }
     log("Núcleo listo.");
@@ -1058,6 +1164,36 @@ mod tests {
         assert!(s.filling);
         let out = s.step(10.);
         assert!(out.iter().any(|t| t.part == Part::End) && !s.filling);
+    }
+
+    #[test]
+    fn vertical_has_its_own_destinations_and_the_same_delay() {
+        let _one = crate::kit::tests::ALONE.lock();
+        let c = Core::new(json!({ "delay_seconds": 7 }));
+        let t = c.stand_up();
+        c.destinations("add", &json!({ "name": "Twitch", "url": "rtmp://a/b", "key": "1" })).unwrap();
+        c.destinations("add", &json!({ "name": "Shorts", "url": "rtmp://a/b", "key": "2", "vertical": true })).unwrap();
+        let urls = |c: &Core| c.outs().iter().map(|(_, o)| o.url.clone()).collect::<Vec<_>>();
+        assert_eq!((urls(&c), urls(&t)), (vec!["rtmp://a/b/1".to_string()], vec!["rtmp://a/b/2".to_string()]));
+        assert!(!t.wanted());
+        c.cfg.lock()["vertical"] = json!({ "resolution": "1080x1920" });
+        assert!(t.wanted() && upright(&c.cfg.lock()).unwrap()["resolution"] == "1080x1920");
+        let id = t.outs()[0].0.clone();
+        c.destinations("update", &json!({ "id": id, "vertical": false })).unwrap();
+        assert!(urls(&c).len() == 2 && urls(&t).is_empty());
+        // sin video de espera no muestra el vivo: se queda quieta esos segundos
+        t.st.lock().connected = true;
+        c.request(Want::Toggle);
+        let mut s = t.st.lock();
+        s.buf.push_back(at(1., key(0)));
+        assert!(!s.step(1.).contains(&key(0)) && s.delay == 7.);
+        assert!(s.step(8.1).contains(&key(0)));
+        drop(s);
+        c.st.lock().delay = 7.;
+        assert_eq!(c.behind(), 7.);
+        c.request(Want::Toggle);
+        t.st.lock().step(9.);
+        assert_eq!(t.st.lock().delay, 0.);
     }
 
     #[test]

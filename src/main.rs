@@ -74,8 +74,8 @@ pub struct Shared {
     pub meters: Mutex<HashMap<Id, [f32; 2]>>,
     pub sizes: Mutex<HashMap<Id, (f32, f32)>>,
     pub outputs: Mutex<output::Outputs>,
-    /// Texturas del programa y de la vista previa, para abrir desde la interfaz.
-    pub views: Mutex<[isize; 2]>,
+    /// Texturas del programa, de la vista previa y del lienzo vertical, para abrir desde la interfaz.
+    pub views: Mutex<[isize; 3]>,
     pub stats: Mutex<Stats>,
     pub kit: Mutex<platforms::Kit>,
     pub restart: Mutex<Vec<Id>>,

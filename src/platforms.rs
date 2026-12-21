@@ -1,4 +1,5 @@
 //! Lo que el estudio sabe de lo que sale en vivo: sigue el estado del núcleo y le cuenta qué está pasando acá.
+use crate::model::Settings;
 use crate::{Shared, kit};
 use serde_json::{Value, json};
 use std::net::{SocketAddr, TcpStream};
@@ -29,6 +30,12 @@ impl Kit {
             _ => (1, format!("Delay prendido · {:.0} s", n("delay"))),
         })
     }
+    /// Por dónde recibe el video vertical, si hay algún destino prendido que lo quiera.
+    pub fn vertical_port(&self) -> Option<u16> {
+        let wants = |d: &Value| d["vertical"] == true && d["enabled"] == true;
+        let port = self.state["vertical_port"].as_u64().unwrap_or(0) as u16;
+        (port > 0 && self.state["destinations"].as_array()?.iter().any(wants)).then_some(port)
+    }
     /// El núcleo está listo para recibir.
     pub fn ready(&self) -> bool {
         self.rtmp_port > 0
@@ -41,11 +48,15 @@ fn panel_port() -> Option<u16> {
     Some(port)
 }
 
+fn sizes(s: &Settings) -> Value {
+    json!({ "resolution": format!("{}x{}", s.out_width, s.out_height), "fps": s.fps, "video_bitrate_kbps": s.stream.kbps })
+}
+
 /// Avisa al núcleo que se sale al aire, con qué medidas, o que se corta a propósito.
 pub fn tell(sh: &Shared, on: bool) -> bool {
     let s = &sh.project().settings;
-    let size = format!("{}x{}", s.out_width, s.out_height);
-    let v = json!({ "on": on, "resolution": size, "fps": s.fps, "video_bitrate_kbps": s.stream.kbps });
+    let mut v = sizes(s);
+    (v["on"], v["vertical"]) = (on.into(), s.vertical.on.then(|| sizes(&s.upright())).into());
     kit::call("nucleo", "POST", "/nucleo/estudio", &v).is_ok()
 }
 
@@ -64,7 +75,7 @@ pub fn run(sh: &std::sync::Arc<Shared>) {
 
         let on = sh.on_air.load(Relaxed) && p.settings.stream.via_kit;
         let s = &p.settings;
-        let now = json!([on, s.out_width, s.out_height, s.fps, s.stream.kbps]);
+        let now = json!([on, sizes(s), s.vertical]);
         if rtmp_port == 0 {
             told = Value::Null; // cuando vuelva, se le cuenta de nuevo
         } else if now != told && tell(sh, on) {

@@ -10,6 +10,8 @@ Estudio de streaming y grabación para Windows 10/11, hecho en Rust: escenas, mu
   ecualizador de 3 bandas, invertir polaridad y plugins VST 2. La mezcla lleva siempre un limitador: si todo suena junto, no distorsiona.
 - **Transiciones**: corte, desvanecimiento, deslizar, barrer, por color, por luma y con video (stinger).
 - **Salidas**: transmisión, grabación con hasta 6 pistas, guardar los últimos segundos, pista VOD aparte para Twitch y proyector.
+- **Lienzo vertical**: un segundo video para TikTok, Shorts o Instagram, a la vez que el horizontal y con el mismo delay. Se prende en
+  Ajustes → Transmisión, se acomoda en Estudio y sale a las plataformas marcadas como Vertical.
 - **En vivo**: multistream, delay a demanda, chat unificado, bot, título y categoría, y pantallas con chat, alertas y metas para tus escenas.
 - **A tu gusto**: los paneles se arrastran del título, se agrupan en pestañas al soltar uno en el medio de otro y se ensanchan del borde; escenas, fuentes y filtros se ordenan arrastrando.
 - **Botonera**: botones para Stream Deck y StreamDock que manejan todo (transmitir, escenas, audio, delay, plataformas, título). Se instalan desde Ajustes → Stream Deck y celular.

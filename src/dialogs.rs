@@ -449,6 +449,30 @@ impl App {
                         number(&mut c[1], "Bitrate de audio", &mut s.stream.audio_kbps, 64..=320, " kbps");
                     });
                 });
+                card(ui, "Lienzo vertical", "Un segundo video para TikTok, Shorts o Instagram, que sale a la vez que el de siempre y con el mismo sonido: el de la escena horizontal. Cada escena tiene su versión: se acomoda en Estudio, con el botón Vertical.", |ui| {
+                    ui.add_enabled_ui(!busy, |ui| {
+                        ui.checkbox(&mut s.vertical.on, "Usar el lienzo vertical");
+                        if s.vertical.on {
+                            ui.columns(2, |c| {
+                                field(&mut c[0], "Tamaño", |ui| {
+                                    let v = &mut s.vertical;
+                                    egui::ComboBox::from_id_salt("vertical").selected_text(format!("{} × {}", v.width, v.height)).show_ui(ui, |ui| {
+                                        for (w, h) in [(1080, 1920), (720, 1280)] {
+                                            if ui.selectable_label((v.width, v.height) == (w, h), format!("{w} × {h}")).clicked() {
+                                                (v.width, v.height) = (w, h);
+                                            }
+                                        }
+                                    })
+                                });
+                                number(&mut c[1], "Bitrate de video", &mut s.vertical.kbps, 500..=50000, " kbps");
+                            });
+                            ui.colored_label(DIM, "Sale a las plataformas que marques como Vertical en Plataformas, con el mismo delay. Suma otra subida además de la horizontal.");
+                            if !s.stream.via_kit {
+                                ui.colored_label(crate::ui::YELLOW, "Transmitiendo directo a un servidor, el vertical no sale: elegí «Mis plataformas».");
+                            }
+                        }
+                    });
+                });
                 card(ui, "Audio", "Qué pista del mezclador se escucha. La del VOD sirve para que la música suene en vivo pero no quede grabada en Twitch.", |ui| {
                     ui.columns(2, |c| {
                         number(&mut c[0], "Pista en vivo", &mut s.stream.track, 1..=6, "");

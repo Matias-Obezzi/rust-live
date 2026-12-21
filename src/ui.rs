@@ -157,7 +157,7 @@ struct Gfx {
     projector: Option<Screen>,
     renderer: egui_directx11::Renderer,
     /// Programa y vista previa: handle, textura y su número en egui.
-    views: [Option<(isize, Srv, egui::TextureId)>; 2],
+    views: [Option<(isize, Srv, egui::TextureId)>; 3],
 }
 
 impl Gfx {
@@ -165,9 +165,9 @@ impl Gfx {
         let gpu = Gpu::new()?;
         let main = Screen::new(&gpu, window)?;
         let renderer = egui_directx11::Renderer::new(&gpu.dev)?;
-        Ok(Gfx { gpu, main, projector: None, renderer, views: [None, None] })
+        Ok(Gfx { gpu, main, projector: None, renderer, views: [None, None, None] })
     }
-    fn refresh_views(&mut self, handles: [isize; 2]) {
+    fn refresh_views(&mut self, handles: [isize; 3]) {
         for (v, h) in self.views.iter_mut().zip(handles) {
             if v.as_ref().map_or(0, |v| v.0) != h {
                 if let Some((_, _, id)) = v.take() {
@@ -251,6 +251,8 @@ pub struct App {
     /// Transmitiendo de verdad o esperando para reintentar.
     streaming: bool,
     retry: Option<(Instant, u32)>,
+    /// Desde cuándo se puede volver a abrir la salida vertical, si se cayó.
+    tall_at: Instant,
     /// Grabación y repetición: prendidas. Desde cuándo abrirlas de nuevo si se caen, y cuántas veces seguidas van.
     again: [Option<(Instant, u32)>; 2],
     /// Lo último que quedó anotado para recuperar.
@@ -311,6 +313,7 @@ pub fn run(sh: Arc<Shared>, rx: Receiver<Cmd>) {
         capture: None,
         streaming: false,
         retry: None,
+        tall_at: Instant::now(),
         again: [None; 2],
         noted: Value::Null,
         falls: vec![],
@@ -601,6 +604,10 @@ impl App {
             }
         }
         self.hotkeys();
+        if self.p.settings.vertical.on {
+            self.p.stand_up();
+            Arc::make_mut(&mut self.base).stand_up(); // no cuenta como un paso para deshacer
+        }
         self.autofit();
         self.publish();
         waiting.iter().for_each(|tx| _ = tx.try_send(()));
@@ -642,7 +649,7 @@ impl App {
         let quiet = self.changed.is_some_and(|c| c.elapsed() > Duration::from_millis(400));
         if quiet && !self.ctx.input(|i| i.pointer.any_down()) {
             self.changed = None;
-            let same = Project { program: self.p.program, preview: self.p.preview, studio: self.p.studio, ..(*self.base).clone() };
+            let same = Project { program: self.p.program, preview: self.p.preview, studio: self.p.studio, upright: self.p.upright, ..(*self.base).clone() };
             if same != self.p {
                 self.undo.push(std::mem::replace(&mut self.base, Arc::new(self.p.clone())));
                 self.redo.clear();
@@ -660,21 +667,23 @@ impl App {
         let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
         let Some(old) = from.pop() else { return };
         to.push(std::mem::replace(&mut self.base, old.clone()));
-        let (program, preview, studio) = (self.p.program, self.p.preview, self.p.studio);
+        let (program, preview, studio, upright) = (self.p.program, self.p.preview, self.p.studio, self.p.upright);
         self.p = (*old).clone();
         // deshacer no cambia lo que está al aire, salvo que esa escena ya no exista
         let keep = |p: &Project, id: Id| if p.scene(id).is_some() { id } else { p.scenes[0].id };
-        (self.p.program, self.p.preview, self.p.studio) = (keep(&self.p, program), keep(&self.p, preview), studio);
+        (self.p.program, self.p.preview, self.p.studio, self.p.upright) = (keep(&self.p, program), keep(&self.p, preview), studio, upright);
     }
 
     /// Acomoda lo recién agregado cuando el motor ya sabe cuánto mide. No cuenta como otro paso para deshacer.
     fn autofit(&mut self) {
-        if !self.p.scenes.iter().any(|s| s.items.iter().any(|i| i.autofit || i.anchor.is_some())) {
+        if !self.p.all_scenes().any(|s| s.items.iter().any(|i| i.autofit || i.anchor.is_some())) {
             return;
         }
         let sizes = self.sh.sizes.lock();
-        let canvas = (self.p.settings.width as f32, self.p.settings.height as f32);
-        for it in self.p.scenes.iter_mut().flat_map(|s| &mut s.items).filter(|i| i.autofit || i.anchor.is_some()) {
+        let (s, v) = (&self.p.settings, &self.p.settings.vertical);
+        let (flat, tall) = ((s.width as f32, s.height as f32), (v.width as f32, v.height as f32));
+        let each = self.p.scenes.iter_mut().map(|s| (s, flat)).chain(self.p.verticals.iter_mut().map(|s| (s, tall)));
+        for (it, canvas) in each.flat_map(|(s, c)| s.items.iter_mut().map(move |i| (i, c))).filter(|(i, _)| i.autofit || i.anchor.is_some()) {
             let Some(&size) = sizes.get(&it.source) else { continue };
             if it.anchor.is_some() {
                 edit::unanchor(it, size);
@@ -684,7 +693,8 @@ impl App {
                 edit::center(it, size, canvas);
             }
             it.autofit = false;
-            let old = Arc::make_mut(&mut self.base).scenes.iter_mut().flat_map(|s| &mut s.items).find(|o| o.id == it.id);
+            let base = Arc::make_mut(&mut self.base);
+            let old = base.scenes.iter_mut().chain(&mut base.verticals).flat_map(|s| &mut s.items).find(|o| o.id == it.id);
             if let Some(old) = old {
                 *old = it.clone();
             }
@@ -727,7 +737,7 @@ impl App {
 
     pub fn act(&mut self, a: Action) {
         match a {
-            Action::Scene(id) if self.p.scene(id).is_some() => self.p.program = id,
+            Action::Scene(id) if self.p.scenes.iter().any(|s| s.id == id) => self.p.program = id,
             Action::Scene(_) => {}
             Action::ToggleMute(id) => {
                 if let Some(s) = self.p.source_mut(id) {
@@ -749,13 +759,17 @@ impl App {
             Action::ToggleStream if self.streaming => {
                 (self.streaming, self.retry) = (false, None);
                 self.sh.on_air.store(false, Relaxed);
-                let s = self.sh.outputs.lock().stream.take();
+                let mut o = self.sh.outputs.lock();
+                let (s, tall) = (o.stream.take(), o.vertical.take());
+                drop(o);
                 let (sh, via_kit) = (self.sh.clone(), self.p.settings.stream.via_kit);
                 std::thread::spawn(move || {
                     if via_kit {
                         platforms::tell(&sh, false); // primero el aviso: si no, el núcleo lo toma por una caída
                     }
-                    sh.outputs.lock().close(s);
+                    let mut o = sh.outputs.lock();
+                    o.close(s);
+                    o.close(tall);
                 });
             }
             Action::ToggleStream => {
@@ -942,7 +956,7 @@ impl App {
         let mut dead = vec![];
         let mut guard = self.sh.outputs.lock();
         let o = &mut *guard;
-        for (i, slot) in [&mut o.record, &mut o.replay, &mut o.stream].into_iter().enumerate() {
+        for (i, slot) in [&mut o.record, &mut o.replay, &mut o.stream, &mut o.vertical].into_iter().enumerate() {
             if slot.as_ref().is_some_and(|s| !s.alive()) {
                 let s = slot.take().unwrap();
                 let why = s.stats.lock().error.clone();
@@ -953,6 +967,11 @@ impl App {
         for (i, why, lasted) in dead {
             if i < 2 {
                 self.file_fell(i, &why, lasted);
+                continue;
+            }
+            if i == 3 {
+                self.tall_at = Instant::now() + Duration::from_secs(5);
+                self.toast(format!("Se cortó la salida vertical: {why}. Se reintenta en 5 s."), true);
                 continue;
             }
             // si venía bien se reintenta enseguida; si ni llega a conectar, cada vez más espaciado
@@ -978,6 +997,31 @@ impl App {
             && now >= at
         {
             self.start_stream(tries.max(1));
+        }
+        self.watch_vertical();
+    }
+
+    /// La salida vertical va con la transmisión, mientras haya un destino que la quiera.
+    fn watch_vertical(&mut self) {
+        let s = &self.p.settings;
+        let to = if self.streaming && s.vertical.on && s.stream.via_kit { self.sh.kit.lock().vertical_port() } else { None };
+        // si el núcleo justo no contesta no se sabe qué quiere: se deja como está
+        let sure = !self.streaming || !self.sh.kit.lock().state.is_null();
+        let running = self.sh.outputs.lock().vertical.is_some();
+        match to {
+            Some(port) if !running && Instant::now() >= self.tall_at => match Output::stream(&s.upright(), port) {
+                Ok(o) => self.sh.outputs.lock().vertical = Some(o),
+                Err(e) => {
+                    self.tall_at = Instant::now() + Duration::from_secs(10);
+                    self.toast(format!("No se pudo abrir la salida vertical: {e}"), true);
+                }
+            },
+            None if running && sure => {
+                let mut o = self.sh.outputs.lock();
+                let old = o.vertical.take();
+                o.close(old);
+            }
+            _ => {}
         }
     }
 
@@ -1119,7 +1163,7 @@ impl App {
         let (id, name) = (self.p.new_id(), self.p.free_name(v["nombre"].as_str().unwrap_or("Pantalla")));
         self.p.sources.push(Source::new(id, &name, Kind::Browser { url: url.into(), w, h, css: String::new(), reload: false, mute: false }));
         self.add_item(id);
-        let scene = self.p.scene(self.p.editing()).map_or("", |s| &s.name);
+        let scene = self.p.scene(self.p.chosen()).map_or("", |s| &s.name);
         self.toast(format!("«{name}» se agregó a la escena {scene}."), false);
     }
 
@@ -1303,15 +1347,30 @@ impl App {
     }
 
     fn previews(&mut self, ui: &mut Ui) {
-        let all = ui.available_rect_before_wrap();
+        let mut all = ui.available_rect_before_wrap();
+        if self.p.settings.vertical.on {
+            let bar = Rect::from_min_size(all.min, vec2(all.width(), 26.));
+            all.min.y += 30.;
+            ui.scope_builder(UiBuilder::new().max_rect(bar), |ui| {
+                ui.horizontal(|ui| {
+                    ui.colored_label(DIM, "Lienzo:");
+                    for (up, name) in [(false, "Horizontal"), (true, "Vertical")] {
+                        if ui.selectable_label(self.p.upright == up, name).clicked() && self.p.upright != up {
+                            (self.p.upright, self.selected, self.drag) = (up, 0, None);
+                        }
+                    }
+                })
+            });
+        }
+        let tall = self.p.tall();
         if !self.p.studio {
-            return self.preview(ui, all, 0, true);
+            return self.preview(ui, all, if tall { 2 } else { 0 }, true);
         }
         let middle = 110.;
         let w = (all.width() - middle) / 2.;
         let left = Rect::from_min_size(all.min, vec2(w, all.height()));
         let right = Rect::from_min_size(pos2(all.right() - w, all.top()), vec2(w, all.height()));
-        self.preview(ui, left, 1, true);
+        self.preview(ui, left, if tall { 2 } else { 1 }, true);
         self.preview(ui, right, 0, false);
         let mid = Rect::from_min_max(pos2(left.right(), all.center().y - 50.), pos2(right.left(), all.bottom())).shrink2(vec2(8., 0.));
         ui.scope_builder(UiBuilder::new().max_rect(mid), |ui| {
@@ -1328,11 +1387,12 @@ impl App {
     }
 
     fn preview(&mut self, ui: &mut Ui, area: Rect, view: usize, editable: bool) {
-        let (cw, ch) = (self.p.settings.width as f32, self.p.settings.height as f32);
+        let (cw, ch) = if view == 2 { self.p.canvas(self.p.editing()) } else { (self.p.settings.width, self.p.settings.height) };
+        let (cw, ch) = (cw as f32, ch as f32);
         let title = if self.p.studio { 24. } else { 0. };
         if title > 0. {
-            let (t, c) = if view == 1 { ("Vista previa", DIM) } else { ("Programa", RED) };
-            let name = self.p.scene(if view == 1 { self.p.preview } else { self.p.program }).map_or("", |s| &s.name);
+            let (t, c) = if view > 0 { ("Vista previa", DIM) } else { ("Programa", RED) };
+            let name = self.p.scene(if view > 0 { self.p.preview } else { self.p.program }).map_or("", |s| &s.name);
             ui.painter().text(area.center_top(), Align2::CENTER_TOP, format!("{t}: {name}"), FontId::proportional(13.), c);
         }
         let room = Rect::from_min_max(area.min + vec2(0., title), area.max);
@@ -1376,9 +1436,10 @@ impl App {
     fn edit_items(&mut self, ui: &Ui, resp: &egui::Response, r: Rect, k: f32) {
         let to_canvas = |p: Pos2| ((p - r.min) / k).to_pos2();
         let to_screen = |[x, y]: [f32; 2]| r.min + vec2(x, y) * k;
-        let canvas = (self.p.settings.width as f32, self.p.settings.height as f32);
         let sizes = self.sh.sizes.lock().clone();
         let scene = self.p.editing();
+        let (cw, ch) = self.p.canvas(scene);
+        let canvas = (cw as f32, ch as f32);
         let Some(s) = self.p.scene_mut(scene) else { return };
         let mods = ui.input(|i| i.modifiers);
         let spin = |p: &Placed| to_screen(edit::to_canvas(p, 0., -p.hh)) + egui::Vec2::angled((p.rot - 90.).to_radians()) * 22.;
@@ -1459,7 +1520,8 @@ impl App {
     /// Menú del ítem elegido, en la vista previa y en la lista.
     fn item_menu(&mut self, ui: &mut Ui) {
         let scene = self.p.editing();
-        let canvas = (self.p.settings.width as f32, self.p.settings.height as f32);
+        let (cw, ch) = self.p.canvas(scene);
+        let canvas = (cw as f32, ch as f32);
         let Some(i) = self.p.scene(scene).and_then(|s| s.items.iter().position(|i| i.id == self.selected)) else { return };
         let source = self.p.scene(scene).unwrap().items[i].source;
         let size = self.sh.sizes.lock().get(&source).copied().unwrap_or((1., 1.));
@@ -1702,7 +1764,7 @@ impl App {
 
     /// Suma a otra escena una fuente de la que se está editando, igual de ubicada.
     fn copy_item(&mut self, at: usize, to: Id) {
-        let from = self.p.editing();
+        let (from, to) = (self.p.editing(), self.p.layout(to));
         let Some(it) = self.p.scene(from).and_then(|s| s.items.get(at)).cloned() else { return };
         let inner = self.p.source(it.source).and_then(|s| if let Kind::Scene { scene } = s.kind { Some(scene) } else { None });
         if to == from || inner.is_some_and(|s| self.p.would_loop(to, s)) {
@@ -1724,7 +1786,7 @@ impl App {
                 self.open(Dialog::Rename(Target::Scene(id), name));
             }
         });
-        let editing = self.p.editing();
+        let editing = self.p.chosen();
         let (mut open, mut remove, mut swap, mut copy) = (None, None, None, None);
         let (mut moved, mut brought) = (None, None);
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -1790,6 +1852,19 @@ impl App {
             let mut s = self.p.scenes[i].clone();
             (s.id, s.name) = (self.p.new_id(), self.p.free_name(&s.name));
             s.items.iter_mut().for_each(|it| it.id = self.p.new_id());
+            if let Some(mut v) = self.p.vertical(self.p.scenes[i].id).and_then(|v| self.p.scene(v)).cloned() {
+                (v.id, s.vertical) = (self.p.new_id(), self.p.next_id - 1);
+                v.items.iter_mut().for_each(|it| it.id = self.p.new_id());
+                let (old, new) = (Kind::Scene { scene: self.p.scenes[i].id }, Kind::Scene { scene: s.id });
+                let own = self.p.sources.iter().find(|x| x.kind == old).map(|x| x.id);
+                if v.items.iter().any(|it| Some(it.source) == own) {
+                    // la escena entera que lleva adentro pasa a ser la copia
+                    let (id, name) = (self.p.new_id(), self.p.free_name(&format!("{} (escena)", s.name)));
+                    self.p.sources.push(Source::new(id, &name, new));
+                    v.items.iter_mut().filter(|it| Some(it.source) == own).for_each(|it| it.source = id);
+                }
+                self.p.verticals.push(v);
+            }
             self.p.scenes.insert(i + 1, s);
         }
         shift(&mut self.p.scenes, moved);
@@ -2045,7 +2120,8 @@ impl App {
                         _ => (DIM, String::new()),
                     };
                     dot(ui, color);
-                    ui.add(egui::Label::new(d["name"].as_str().unwrap_or("")).truncate());
+                    let name = d["name"].as_str().unwrap_or("");
+                    ui.add(egui::Label::new(if d["vertical"] == true { format!("{name} · vertical") } else { name.into() }).truncate());
                     let r = ui.colored_label(color, text);
                     if let Some(e) = d["error"].as_str().filter(|e| !e.is_empty()) {
                         r.on_hover_text(e);

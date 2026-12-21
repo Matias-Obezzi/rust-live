@@ -411,8 +411,13 @@ pub struct Engine {
     current: Id,
     change: Option<Change>,
     mixed: Option<Tex>,
-    encode: Encode,
-    views: [Option<Tex>; 2],
+    /// La del programa y la del lienzo vertical.
+    encode: [Encode; 2],
+    /// El lienzo vertical: lo que sale, y lo que se está editando.
+    tall: Option<Tex>,
+    tall_view: Option<Tex>,
+    tall_mixed: Option<Tex>,
+    views: [Option<Tex>; 3],
 }
 
 impl Engine {
@@ -436,8 +441,11 @@ impl Engine {
             current: 0,
             change: None,
             mixed: None,
-            encode: Encode::default(),
-            views: [None, None],
+            encode: Default::default(),
+            tall: None,
+            tall_view: None,
+            tall_mixed: None,
+            views: [None, None, None],
         })
     }
 
@@ -461,13 +469,19 @@ impl Engine {
                 self.start_change(p);
             }
         }
-        let mut used = p.visible_sources(p.program);
+        // el vertical se dibuja solo si sale o si alguien lo edita
+        let tall = p.settings.vertical.on && (p.upright || sh.outputs.lock().vertical.is_some());
+        let sources = |scene: Id| -> Vec<Id> {
+            let up = p.vertical(scene).filter(|_| tall);
+            p.visible_sources(scene).into_iter().chain(up.into_iter().flat_map(|v| p.visible_sources(v))).collect()
+        };
+        let mut used = sources(p.program);
         let on_air = used.len();
         if p.studio {
-            used.extend(p.visible_sources(p.preview));
+            used.extend(sources(p.preview));
         }
         if let Some(c) = &self.change {
-            used.extend(p.visible_sources(c.from));
+            used.extend(sources(c.from));
         }
         self.cameras(sh, p);
         for s in p.sources.iter().filter(|s| s.kind.has_video() && !matches!(s.kind, Kind::Scene { .. })) {
@@ -514,11 +528,21 @@ impl Engine {
             l.fresh = false; // ya la tienen las que la usan
         }
         self.dirty |= !self.same || self.change.is_some() || p.scenes.iter().flat_map(|s| &s.fx).any(|f| f.enabled && f.fx.moves());
+        self.dirty |= tall && self.tall.is_none();
         let (program, preview) = match &self.last {
             Some(last) if self.asleep || !self.dirty => last.clone(),
             _ => {
                 let to = self.scene(p, p.program, dt)?;
-                let program = self.transition(sh, p, to, dt)?;
+                let up = match p.vertical(p.program).filter(|_| tall) {
+                    Some(v) => Some(self.scene(p, v, dt)?),
+                    None => None,
+                };
+                let (program, up) = self.transition(sh, p, to, up, dt)?;
+                self.tall_view = match p.vertical(p.preview).filter(|_| p.tall() && p.studio) {
+                    Some(v) => Some(self.scene(p, v, dt)?),
+                    None => up.clone(),
+                };
+                self.tall = up;
                 let preview = if p.studio { Some(self.scene(p, p.preview, dt)?) } else { None };
                 (self.dirty, self.unseen) = (false, true);
                 self.last = Some((program.clone(), preview.clone()));
@@ -539,7 +563,7 @@ impl Engine {
 
     /// Abre las cámaras visibles en alguna escena, aunque no esté al aire: tardan, y el cambio de escena las espera listas.
     fn cameras(&mut self, sh: &Shared, p: &Project) {
-        let shown: Vec<Id> = if self.asleep { vec![] } else { p.scenes.iter().flat_map(|s| p.visible_sources(s.id)).collect() };
+        let shown: Vec<Id> = if self.asleep { vec![] } else { p.all_scenes().flat_map(|s| p.visible_sources(s.id)).collect() };
         for s in p.sources.iter().filter(|s| matches!(s.kind, Kind::Camera { .. }) && shown.contains(&s.id)) {
             match self.cameras.iter_mut().find(|(l, _)| l.kind == s.kind) {
                 Some((_, seen)) => *seen = Instant::now(),
@@ -557,7 +581,7 @@ impl Engine {
     }
 
     fn scene(&mut self, p: &Project, id: Id, dt: f32) -> Result<Tex> {
-        let (w, h) = (p.settings.width, p.settings.height);
+        let (w, h) = p.canvas(id);
         let mut canvas = self.scenes.remove(&id).unwrap_or_default();
         if canvas.target.as_ref().is_none_or(|t| (t.w, t.h) != (w, h)) {
             canvas.target = Some(self.gpu.texture(w, h, RGBA, None)?);
@@ -617,8 +641,9 @@ impl Engine {
         self.change = Some(Change { from, how, start: Instant::now(), stinger, wipe });
     }
 
-    fn transition(&mut self, sh: &Shared, p: &Project, to: Tex, dt: f32) -> Result<Tex> {
-        let Some(mut c) = self.change.take() else { return Ok(to) };
+    /// `up`: lo mismo en el lienzo vertical, que cambia a la vez.
+    fn transition(&mut self, sh: &Shared, p: &Project, to: Tex, up: Option<Tex>, dt: f32) -> Result<(Tex, Option<Tex>)> {
+        let Some(mut c) = self.change.take() else { return Ok((to, up)) };
         let t = c.start.elapsed().as_secs_f32() * 1000. / c.how.ms.max(1) as f32;
         let done = match &mut c.stinger {
             None => t >= 1.,
@@ -640,7 +665,7 @@ impl Engine {
         };
         if done {
             sh.feeds.lock().remove(&STINGER);
-            return Ok(to);
+            return Ok((to, up));
         }
         let from = self.scene(p, c.from, dt)?;
         if self.mixed.as_ref().is_none_or(|m| (m.w, m.h) != (to.w, to.h)) {
@@ -655,7 +680,7 @@ impl Engine {
             Direction::Down => [0., 1.],
         };
         let smooth = t * t * (3. - 2. * t); // arranca y frena suave
-        let (ps, p0, p1) = match &c.how.kind {
+        let (ps, mut p0, p1) = match &c.how.kind {
             TransitionKind::Cut | TransitionKind::Fade => ("ps_fade", [t, 0., 0., 0.], [0.; 4]),
             TransitionKind::Swipe { dir: d, swipe_in } => ("ps_swipe", [smooth, dir(d)[0], dir(d)[1], *swipe_in as u32 as f32], [0.; 4]),
             TransitionKind::Slide { dir: d } => ("ps_slide", [smooth, dir(d)[0], dir(d)[1], 0.], [0.; 4]),
@@ -675,20 +700,37 @@ impl Engine {
             }
         };
         self.gpu.draw(&out, ps, &inputs, &[p0, p1], &FULL, None);
+        let up = match (up, p.vertical(c.from)) {
+            (Some(to), Some(from)) => {
+                let from = self.scene(p, from, dt)?;
+                if self.tall_mixed.as_ref().is_none_or(|m| (m.w, m.h) != (to.w, to.h)) {
+                    self.tall_mixed = Some(self.gpu.texture(to.w, to.h, RGBA, None)?);
+                }
+                let out = self.tall_mixed.clone().unwrap();
+                (inputs[0], inputs[1]) = (Some(from.srv), Some(to.srv));
+                if c.stinger.is_some() {
+                    // shortcut: el video del stinger es horizontal y se vería aplastado: acá se corta en su punto. Si hace falta, un video vertical aparte
+                    (inputs[2], p0[3]) = (None, 0.);
+                }
+                self.gpu.draw(&out, ps, &inputs, &[p0, p1], &FULL, None);
+                Some(out)
+            }
+            (up, _) => up,
+        };
         self.change = Some(c);
-        Ok(out)
+        Ok((out, up))
     }
 
     /// Pasa el programa a NV12 y lo entrega a las salidas: en la placa, el de ahora; por memoria, el de hace tres vueltas.
-    fn send(&mut self, sh: &Shared, s: &Settings, program: &Tex, times: u32) -> Result<()> {
-        let (on_gpu, in_memory) = sh.outputs.lock().wants();
+    fn send(&mut self, sh: &Shared, s: &Settings, program: &Tex, times: u32, up: bool) -> Result<()> {
+        let (on_gpu, in_memory) = sh.outputs.lock().wants(up);
         if !on_gpu && !in_memory {
-            self.encode = Encode::default();
+            self.encode[up as usize] = Encode::default();
             return Ok(());
         }
         let g = &self.gpu;
         let (w, h) = (s.out_width, s.out_height);
-        let e = &mut self.encode;
+        let e = &mut self.encode[up as usize];
         if e.size != (w, h) {
             *e = Encode { size: (w, h), ..Default::default() };
             if (program.w, program.h) != (w, h) {
@@ -713,7 +755,7 @@ impl Engine {
             let (t, inputs) = (e.pool[i].clone(), [Some(src.srv.clone())]);
             g.draw_to(&t.planes[0], [0., 0., w as f32, h as f32], "ps_y", &inputs, &[], &FULL, None);
             g.draw_to(&t.planes[1], [0., 0., (w / 2) as f32, (h / 2) as f32], "ps_uv", &inputs, &[], &FULL, None);
-            sh.outputs.lock().video(&Frame::Gpu(t), times);
+            sh.outputs.lock().video(&Frame::Gpu(t), times, up);
         }
         if !in_memory {
             (e.planes, e.next) = (None, 0);
@@ -736,7 +778,7 @@ impl Engine {
             px.reserve_exact((w * h * 3 / 2) as usize);
             g.read(&slot.y, w as usize, h as usize, px)?;
             g.read(&slot.uv, w as usize, h as usize / 2, px)?;
-            sh.outputs.lock().video(&Frame::Memory(f.clone()), slot.times);
+            sh.outputs.lock().video(&Frame::Memory(f.clone()), slot.times, up);
             if e.spare.len() < 4 {
                 e.spare.push(f);
             }
@@ -757,7 +799,8 @@ impl Engine {
 
     /// Copia lo que se ve a las texturas que lee la interfaz.
     fn publish(&mut self, sh: &Shared, program: &Tex, preview: Option<&Tex>) -> Result<()> {
-        for (i, t) in [Some(program), preview].into_iter().enumerate() {
+        let tall = self.tall_view.clone();
+        for (i, t) in [Some(program), preview, tall.as_ref()].into_iter().enumerate() {
             let Some(t) = t else { continue };
             if self.views[i].as_ref().is_none_or(|v| (v.w, v.h) != (t.w, t.h)) {
                 let (v, handle) = self.gpu.shared(t.w, t.h)?;
@@ -879,7 +922,11 @@ pub fn run(sh: &Arc<Shared>) {
 
         let result = engine.render(sh, &p, dt).and_then(|(program, preview)| {
             let shot = if woke.elapsed() > WAKE || engine.ready() { sh.screenshot.lock().take() } else { None };
-            engine.send(sh, &p.settings, &program, times)?;
+            engine.send(sh, &p.settings, &program, times, false)?;
+            match engine.tall.clone() {
+                Some(t) => engine.send(sh, &p.settings.upright(), &t, times, true)?,
+                None => engine.encode[1] = Encode::default(),
+            }
             if engine.unseen && (full || shows(now_at, fps) && sh.seen.lock().elapsed() < Duration::from_millis(500)) {
                 engine.publish(sh, &program, preview.as_ref())?;
                 engine.unseen = false;
@@ -939,6 +986,34 @@ mod tests {
     }
     fn pixel(e: &Engine, t: &Tex, x: usize, y: usize) -> [u8; 4] {
         e.gpu.download(t).unwrap()[(y * t.w as usize + x) * 4..][..4].try_into().unwrap()
+    }
+
+    #[test]
+    fn vertical_follows_the_program() {
+        let (sh, _rx) = Shared::new(project());
+        let mut e = Engine::new().unwrap();
+        let mut p = project();
+        e.render(&sh, &p, 0.016).unwrap();
+        assert!(e.tall.is_none()); // apagado no se dibuja
+        (p.settings.vertical, p.upright, p.next_id) = (VerticalCfg { on: true, width: 90, height: 160, kbps: 500 }, true, 100);
+        p.transition.ms = 60_000;
+        p.stand_up();
+        // en la de A, además, algo que la horizontal no tiene
+        let v = p.vertical(1).unwrap();
+        p.scene_mut(v).unwrap().items.push(Item { id: 90, source: 11, ..Default::default() });
+        let (t, _) = e.render(&sh, &p, 0.016).unwrap();
+        let up = e.tall.clone().unwrap();
+        assert_eq!(((t.w, t.h), (up.w, up.h)), ((160, 90), (90, 160)));
+        assert_eq!((pixel(&e, &t, 80, 45), pixel(&e, &up, 45, 80), pixel(&e, &up, 45, 20)), ([255, 0, 0, 255], [255, 0, 0, 255], [0, 0, 255, 255]));
+        // cambia de escena a la par, con la misma transición
+        p.program = 2;
+        e.render(&sh, &p, 0.016).unwrap();
+        e.change.as_mut().unwrap().start = Instant::now() - Duration::from_secs(30);
+        let (t, _) = e.render(&sh, &p, 0.016).unwrap();
+        let up = e.tall.clone().unwrap();
+        for c in [pixel(&e, &t, 80, 45), pixel(&e, &up, 45, 80)] {
+            assert!(c[0].abs_diff(127) < 4 && c[2].abs_diff(127) < 4, "{c:?}");
+        }
     }
 
     #[test]

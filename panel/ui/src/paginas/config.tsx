@@ -222,7 +222,7 @@ function Cuentas({ plataforma, datos, conectar }: { plataforma: string; datos?: 
 }
 
 // --- transmisión: la clave de cada plataforma es un destino del delay ---
-function FilaDestino({ d, refrescar }: { d: Destino; refrescar: () => void }) {
+function FilaDestino({ d, sinVertical, refrescar }: { d: Destino; sinVertical: boolean; refrescar: () => void }) {
   const [abierto, setAbierto] = React.useState(false)
   const [url, setUrl] = React.useState(d.url)
   const [clave, setClave] = React.useState('')
@@ -233,7 +233,9 @@ function FilaDestino({ d, refrescar }: { d: Destino; refrescar: () => void }) {
       ? ['on', 'Transmitiendo']
       : d.state === 'error'
         ? ['err', 'Error: ' + d.error]
-        : ['', 'Lista: transmite cuando el estudio mande']
+        : sinVertical
+          ? ['medio', 'Falta prender el lienzo vertical en Ajustes → Transmisión']
+          : ['', 'Lista: transmite cuando el estudio mande']
 
   const salto = !!d.ultimo_descarte && Date.now() / 1000 - d.ultimo_descarte < 120
   const atrasada = d.state === 'live' && (salto || (d.atraso ?? 0) >= 2)
@@ -280,6 +282,14 @@ function FilaDestino({ d, refrescar }: { d: Destino; refrescar: () => void }) {
             onCheckedChange={(v) => post('/api/destinations/enable', { id: d.id, enabled: v }).then(refrescar, fallo)}
           />
           Activa
+        </Label>
+        <Label className="cursor-pointer" title="Recibe el lienzo vertical en vez del horizontal">
+          <Switch
+            checked={!!d.vertical}
+            aria-label={`Mandar el lienzo vertical a ${d.name}`}
+            onCheckedChange={(v) => post('/api/destinations/update', { id: d.id, vertical: v }).then(refrescar, fallo)}
+          />
+          Vertical
         </Label>
         <div className="flex flex-wrap gap-2">
           <Button
@@ -342,11 +352,12 @@ function FilaDestino({ d, refrescar }: { d: Destino; refrescar: () => void }) {
   )
 }
 
-function Agregar({ tab, p, refrescar }: { tab: string; p: Plataforma; refrescar: () => void }) {
+function Agregar({ tab, p, otra, refrescar }: { tab: string; p: Plataforma; otra: boolean; refrescar: () => void }) {
   const otras = tab === 'otras'
   const [nombre, setNombre] = React.useState('')
   const [url, setUrl] = React.useState(p.servidor)
   const [clave, setClave] = React.useState('')
+  const [vertical, setVertical] = React.useState(false)
   const [error, setError] = React.useState('')
 
   async function agregar() {
@@ -355,6 +366,7 @@ function Agregar({ tab, p, refrescar }: { tab: string; p: Plataforma; refrescar:
         name: otras ? nombre : p.nombre,
         url,
         key: clave,
+        vertical,
       })
     } catch (e) {
       return setError((e as Error).message)
@@ -364,7 +376,11 @@ function Agregar({ tab, p, refrescar }: { tab: string; p: Plataforma; refrescar:
 
   return (
     <div className="grid gap-3">
-      <p className={hint}>Todavía no hay clave: sin ella no se transmite a {p.nombre}.</p>
+      <p className={hint}>
+        {otra
+          ? 'Otra clave es otra transmisión a la vez: sirve para mandar el lienzo vertical aparte.'
+          : `Todavía no hay clave: sin ella no se transmite a ${p.nombre}.`}
+      </p>
       <div className={cn('grid gap-3', otras ? 'sm:grid-cols-3' : 'sm:grid-cols-2')}>
         {otras && (
           <Campo id={`nombre-${tab}`} label="Nombre">
@@ -385,8 +401,12 @@ function Agregar({ tab, p, refrescar }: { tab: string; p: Plataforma; refrescar:
           <Input id={`clave-${tab}`} type="password" autoComplete="off" value={clave} onChange={(e) => setClave(e.target.value)} />
         </Campo>
       </div>
-      <div>
+      <div className="flex flex-wrap items-center gap-4">
         <Button onClick={agregar}>Agregar</Button>
+        <Label className="cursor-pointer">
+          <Switch checked={vertical} onCheckedChange={setVertical} />
+          Recibe el lienzo vertical
+        </Label>
       </div>
       <Estado msg={{ texto: error, error: true }} />
     </div>
@@ -395,6 +415,7 @@ function Agregar({ tab, p, refrescar }: { tab: string; p: Plataforma; refrescar:
 
 function Transmision({ tab }: { tab: string }) {
   const { estado, refrescar } = useEstado()
+  const [otra, setOtra] = React.useState(false)
   const otras = tab === 'otras'
   const p: Plataforma = otras ? { nombre: 'otra plataforma', servidor: '', pasos: '', es: () => false } : PLATAFORMAS[tab]
   const suyos = (estado?.destinations ?? []).filter((d) => plataformaDe(d) === tab)
@@ -404,11 +425,29 @@ function Transmision({ tab }: { tab: string }) {
         {suyos.length > 0 && (
           <ul className="divide-y">
             {suyos.map((d) => (
-              <FilaDestino key={d.id} d={d} refrescar={refrescar} />
+              <FilaDestino key={d.id} d={d} sinVertical={!!d.vertical && !estado?.vertical_port} refrescar={refrescar} />
             ))}
           </ul>
         )}
-        {estado && !suyos.length && <Agregar tab={tab} p={p} refrescar={refrescar} />}
+        {estado && (!suyos.length || otra) && (
+          <Agregar
+            key={suyos.length}
+            tab={tab}
+            p={p}
+            otra={suyos.length > 0}
+            refrescar={() => {
+              setOtra(false)
+              refrescar()
+            }}
+          />
+        )}
+        {suyos.length > 0 && !otra && (
+          <div>
+            <Button variant="outline" size="sm" onClick={() => setOtra(true)}>
+              Agregar otra clave
+            </Button>
+          </div>
+        )}
         {/* los pasos vienen escritos en HTML en /plataformas.js, nuestro */}
         {p.pasos && (
           <p className={cn(hint, '[&_a]:text-foreground [&_a]:underline [&_b]:text-foreground')} dangerouslySetInnerHTML={{ __html: p.pasos }} />
@@ -436,6 +475,10 @@ const AYUDA: Record<string, React.ReactNode> = {
         <li>
           En <b>Transmisión</b> de cada pestaña va tu clave de transmisión: al transmitir, el stream sale a cada plataforma que tenga
           clave. El interruptor <b>Activa</b> la pausa sin cortar las demás.
+        </li>
+        <li>
+          <b>Vertical</b> le manda a esa plataforma el lienzo vertical en vez del horizontal (TikTok, Shorts, Instagram). Se prende en Ajustes →
+          Transmisión y se acomoda en Estudio. Para mandar los dos a la misma, agregá otra clave.
         </li>
         <li>
           Si el bot usa una cuenta aparte, hacelo moderador en tu chat: <code>/mod</code> y el nombre del bot. Su cuenta se conecta con la sesión de

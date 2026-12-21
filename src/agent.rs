@@ -91,7 +91,7 @@ fn press(sh: &Shared, v: &Value) -> Res<Value> {
     let (recording, remembering) = (o.record.is_some(), o.replay.is_some());
     drop(o);
     let why = match a {
-        Action::Scene(id) if p.scene(id).is_none() => "Esa escena ya no está.",
+        Action::Scene(id) if !p.scenes.iter().any(|s| s.id == id) => "Esa escena ya no está.",
         Action::ToggleMute(id) if p.source(id).is_none() => "Esa fuente ya no está.",
         Action::ToggleItem(s, i) if !p.scene(s).is_some_and(|s| s.items.iter().any(|x| x.id == i)) => "Esa fuente ya no está en la escena.",
         Action::TogglePause if !recording => "No está grabando.",
@@ -305,7 +305,7 @@ fn complete(doc: &mut Value) -> Res<()> {
             f.get_mut("fx").map(|v| fill(v, all));
         }
     };
-    for (part, base) in [("scenes", plain(&Scene::default())), ("sources", json!({ "fx": [], "afx": [], "audio": plain(&AudioCfg::default()) }))] {
+    for (part, base) in [("scenes", plain(&Scene::default())), ("verticals", plain(&Scene::default())), ("sources", json!({ "fx": [], "afx": [], "audio": plain(&AudioCfg::default()) }))] {
         for m in doc[part].as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
             id(m);
             missing(m, &base);
@@ -334,7 +334,8 @@ fn complete(doc: &mut Value) -> Res<()> {
             by_name(v, &scenes, "escena")?;
         }
     }
-    for it in doc["scenes"].as_array_mut().into_iter().flatten().filter_map(|s| s.get_mut("items")?.as_array_mut()).flatten().filter_map(Value::as_object_mut) {
+    let mut both = [doc["scenes"].take(), doc["verticals"].take()];
+    for it in both.iter_mut().filter_map(Value::as_array_mut).flatten().filter_map(|s| s.get_mut("items")?.as_array_mut()).flatten().filter_map(Value::as_object_mut) {
         if let Some(v) = it.get_mut("source") {
             by_name(v, &sources, "fuente")?;
         }
@@ -344,6 +345,7 @@ fn complete(doc: &mut Value) -> Res<()> {
         }
         missing(it, &item);
     }
+    [doc["scenes"], doc["verticals"]] = both;
     doc["next_id"] = next.into();
     Ok(())
 }
@@ -386,7 +388,7 @@ pub fn edit(old: &Project, changes: &Value, busy: bool) -> Res<Project> {
     }
     plugins(old, &mut p)?;
     check(&p)?;
-    let video = |p: &Project| (p.settings.width, p.settings.height, p.settings.out_width, p.settings.out_height, p.settings.fps, p.settings.scaling);
+    let video = |p: &Project| (p.settings.width, p.settings.height, p.settings.out_width, p.settings.out_height, p.settings.fps, p.settings.scaling, p.settings.vertical.width, p.settings.vertical.height);
     if busy && video(old) != video(&p) {
         return Err("Para cambiar la resolución o los cuadros por segundo, primero hay que cortar la transmisión, la grabación y «Recordar los últimos segundos».".into());
     }
@@ -416,10 +418,10 @@ fn check(p: &Project) -> Res<()> {
         return Err("Tiene que quedar al menos una escena.".into());
     }
     let mut seen = HashSet::new();
-    let items = || p.scenes.iter().flat_map(|s| s.items.iter().map(move |i| (s, i)));
+    let items = || p.all_scenes().flat_map(|s| s.items.iter().map(move |i| (s, i)));
     let sound = p.sources.iter().flat_map(|s| &s.afx).map(|f| f.id);
-    let image = p.sources.iter().flat_map(|s| &s.fx).chain(p.scenes.iter().flat_map(|s| &s.fx)).map(|f| f.id);
-    for id in p.scenes.iter().map(|s| s.id).chain(p.sources.iter().map(|s| s.id)).chain(items().map(|(_, i)| i.id)).chain(sound).chain(image) {
+    let image = p.sources.iter().flat_map(|s| &s.fx).chain(p.all_scenes().flat_map(|s| &s.fx)).map(|f| f.id);
+    for id in p.all_scenes().map(|s| s.id).chain(p.sources.iter().map(|s| s.id)).chain(items().map(|(_, i)| i.id)).chain(sound).chain(image) {
         if !seen.insert(id) {
             return Err(format!("El id {id} está repetido. En lo nuevo, no pongas id: se asigna solo."));
         }
@@ -430,7 +432,7 @@ fn check(p: &Project) -> Res<()> {
         }
     }
     for id in [p.program, p.preview] {
-        p.scene(id).ok_or(format!("No hay una escena con el id {id}: program y preview tienen que apuntar a una."))?;
+        p.scenes.iter().find(|s| s.id == id).ok_or(format!("No hay una escena con el id {id}: program y preview tienen que apuntar a una."))?;
     }
     for id in &p.globals {
         p.source(*id).filter(|s| s.kind.has_audio()).ok_or(format!("globals tiene {id}, que no es una fuente con audio."))?;
@@ -454,7 +456,7 @@ fn check(p: &Project) -> Res<()> {
             _ => {}
         }
     }
-    for f in p.sources.iter().flat_map(|s| &s.fx).chain(p.scenes.iter().flat_map(|s| &s.fx)) {
+    for f in p.sources.iter().flat_map(|s| &s.fx).chain(p.all_scenes().flat_map(|s| &s.fx)) {
         match &f.fx {
             VideoFx::VideoDelay { ms } | VideoFx::RenderDelay { ms } => within("el retardo de video", *ms, 0, filters::MAX_DELAY_MS)?,
             VideoFx::Scale { w, h, .. } => size("Escala", *w, *h)?,
@@ -467,6 +469,11 @@ fn check(p: &Project) -> Res<()> {
     if s.out_width % 2 + s.out_height % 2 > 0 {
         return Err("out_width y out_height tienen que ser pares.".into());
     }
+    size("el lienzo vertical", s.vertical.width, s.vertical.height)?;
+    if s.vertical.width % 2 + s.vertical.height % 2 > 0 {
+        return Err("El lienzo vertical tiene que tener medidas pares.".into());
+    }
+    within("vertical.kbps", s.vertical.kbps, 500, 50000)?;
     within("fps", s.fps, 10, 144)?;
     within("stream.kbps", s.stream.kbps, 500, 50000)?;
     within("stream.audio_kbps", s.stream.audio_kbps, 64, 320)?;

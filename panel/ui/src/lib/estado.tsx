@@ -8,6 +8,7 @@ export interface Destino {
   name: string
   url: string
   enabled: boolean
+  vertical?: boolean // recibe el lienzo vertical
   state: 'live' | 'idle' | 'error' | 'off'
   error: string
   bitrate?: number // kbps propios (se recomprime); 0 o ausente: lo mismo que manda el estudio
@@ -30,6 +31,7 @@ export interface Estado {
   filler: { mode: string; file: string; loops: number; text: string; seconds: number }
   busy: string
   files: { name: string; duration: number | null }[]
+  vertical_port?: number // 0: el estudio no manda el lienzo vertical
   phone?: string
   red?: { entrada_kbps: number; perdida: number | null }
   prueba?: PruebaSubida

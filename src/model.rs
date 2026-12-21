@@ -8,12 +8,16 @@ pub type Id = u64;
 #[serde(default)]
 pub struct Project {
     pub scenes: Vec<Scene>,
+    /// Cómo se acomoda cada escena en el lienzo vertical. Van aparte: no son escenas a las que se pueda ir.
+    pub verticals: Vec<Scene>,
     pub sources: Vec<Source>,
     /// Fuentes de audio que suenan en todas las escenas (escritorio, micrófono).
     pub globals: Vec<Id>,
     pub program: Id,
     pub preview: Id,
     pub studio: bool,
+    /// Se está editando el lienzo vertical.
+    pub upright: bool,
     pub transition: Transition,
     pub next_id: Id,
     pub settings: Settings,
@@ -23,11 +27,13 @@ impl Default for Project {
     fn default() -> Self {
         let mut p = Project {
             scenes: vec![Scene { id: 1, name: "Escena".into(), ..Default::default() }],
+            verticals: vec![],
             sources: vec![],
             globals: vec![2, 3],
             program: 1,
             preview: 1,
             studio: false,
+            upright: false,
             transition: Transition::default(),
             next_id: 4,
             settings: Settings::default(),
@@ -44,10 +50,14 @@ impl Project {
         self.next_id - 1
     }
     pub fn scene(&self, id: Id) -> Option<&Scene> {
-        self.scenes.iter().find(|s| s.id == id)
+        self.all_scenes().find(|s| s.id == id)
     }
     pub fn scene_mut(&mut self, id: Id) -> Option<&mut Scene> {
-        self.scenes.iter_mut().find(|s| s.id == id)
+        self.scenes.iter_mut().chain(&mut self.verticals).find(|s| s.id == id)
+    }
+    /// También las verticales.
+    pub fn all_scenes(&self) -> impl Iterator<Item = &Scene> {
+        self.scenes.iter().chain(&self.verticals)
     }
     pub fn source(&self, id: Id) -> Option<&Source> {
         self.sources.iter().find(|s| s.id == id)
@@ -55,9 +65,55 @@ impl Project {
     pub fn source_mut(&mut self, id: Id) -> Option<&mut Source> {
         self.sources.iter_mut().find(|s| s.id == id)
     }
-    /// La escena que se edita: con modo estudio, la de la izquierda.
-    pub fn editing(&self) -> Id {
+    /// La escena elegida: con modo estudio, la de la izquierda.
+    pub fn chosen(&self) -> Id {
         if self.studio { self.preview } else { self.program }
+    }
+    /// Lo que se edita de ella: su versión horizontal o la vertical.
+    pub fn editing(&self) -> Id {
+        self.layout(self.chosen())
+    }
+    /// La versión que se edita de esa escena.
+    pub fn layout(&self, scene: Id) -> Id {
+        if self.tall() { self.vertical(scene).unwrap_or(scene) } else { scene }
+    }
+    pub fn tall(&self) -> bool {
+        self.upright && self.settings.vertical.on
+    }
+    pub fn vertical(&self, scene: Id) -> Option<Id> {
+        let id = self.scenes.iter().find(|s| s.id == scene)?.vertical;
+        self.verticals.iter().any(|v| v.id == id).then_some(id)
+    }
+    /// El tamaño del lienzo de esa escena.
+    pub fn canvas(&self, scene: Id) -> (u32, u32) {
+        let s = &self.settings;
+        if self.verticals.iter().any(|v| v.id == scene) { (s.vertical.width, s.vertical.height) } else { (s.width, s.height) }
+    }
+    /// Con el lienzo vertical prendido, todas las escenas tienen su versión: arranca con la horizontal entera, a lo ancho.
+    pub fn stand_up(&mut self) {
+        if !self.settings.vertical.on {
+            return;
+        }
+        for i in 0..self.scenes.len() {
+            let (scene, name) = (self.scenes[i].id, self.scenes[i].name.clone());
+            if self.vertical(scene).is_some() {
+                continue;
+            }
+            let kind = Kind::Scene { scene };
+            let source = self.sources.iter().find(|s| s.kind == kind).map(|s| s.id).unwrap_or_else(|| {
+                let (id, name) = (self.new_id(), self.free_name(&format!("{name} (escena)")));
+                self.sources.push(Source::new(id, &name, kind));
+                id
+            });
+            let ((w, h), v) = ((self.settings.width as f32, self.settings.height as f32), self.settings.vertical.clone());
+            let k = v.width as f32 / w;
+            let it = Item { id: self.new_id(), source, sx: k, sy: k, y: ((v.height as f32 - h * k) / 2.).round(), ..Default::default() };
+            let id = self.new_id();
+            self.scenes[i].vertical = id;
+            self.verticals.push(Scene { id, name, items: vec![it], ..Default::default() });
+        }
+        let used: Vec<Id> = self.scenes.iter().map(|s| s.vertical).collect();
+        self.verticals.retain(|v| used.contains(&v.id));
     }
     /// Fuentes que se ven en una escena, también las de escenas anidadas.
     pub fn visible_sources(&self, scene: Id) -> Vec<Id> {
@@ -88,16 +144,18 @@ impl Project {
     /// Borra las fuentes que ya no usa ninguna escena.
     pub fn collect_unused(&mut self) {
         let used: Vec<Id> =
-            self.scenes.iter().flat_map(|s| s.items.iter().map(|i| i.source)).chain(self.globals.iter().copied()).collect();
+            self.all_scenes().flat_map(|s| s.items.iter().map(|i| i.source)).chain(self.globals.iter().copied()).collect();
         self.sources.retain(|s| used.contains(&s.id));
     }
     pub fn remove_scene(&mut self, id: Id) {
         if self.scenes.len() < 2 {
             return;
         }
+        let own = self.vertical(id);
         self.scenes.retain(|s| s.id != id);
+        self.verticals.retain(|v| Some(v.id) != own);
         let nested: Vec<Id> = self.sources.iter().filter(|s| s.kind == Kind::Scene { scene: id }).map(|s| s.id).collect();
-        for s in &mut self.scenes {
+        for s in self.scenes.iter_mut().chain(&mut self.verticals) {
             s.items.retain(|i| !nested.contains(&i.source));
         }
         self.collect_unused();
@@ -125,6 +183,8 @@ pub struct Scene {
     pub fx: Vec<VideoFilter>,
     /// Transición propia al entrar a esta escena.
     pub transition: Option<Transition>,
+    /// Su versión en `Project::verticals`. 0: todavía no tiene.
+    pub vertical: Id,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
@@ -616,6 +676,7 @@ pub struct Settings {
     pub out_height: u32,
     pub fps: u32,
     pub scaling: Scaling,
+    pub vertical: VerticalCfg,
     pub stream: StreamCfg,
     pub record: RecordCfg,
     pub kit: KitCfg,
@@ -636,6 +697,7 @@ impl Default for Settings {
             out_height: 1080,
             fps: 60,
             scaling: Scaling::Bicubic,
+            vertical: VerticalCfg::default(),
             stream: StreamCfg::default(),
             record: RecordCfg::default(),
             kit: KitCfg::default(),
@@ -645,6 +707,31 @@ impl Default for Settings {
             replay_seconds: 30,
             pause_preview: true,
         }
+    }
+}
+
+impl Settings {
+    /// Los de la salida vertical: es otra transmisión, con el mismo sonido.
+    pub fn upright(&self) -> Settings {
+        let mut s = self.clone();
+        (s.out_width, s.out_height, s.stream.kbps, s.stream.vod) = (s.vertical.width, s.vertical.height, s.vertical.kbps, false);
+        s
+    }
+}
+
+/// El segundo lienzo, para TikTok, Shorts o Instagram: sale a la vez que el horizontal, a los destinos marcados como verticales.
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct VerticalCfg {
+    pub on: bool,
+    pub width: u32,
+    pub height: u32,
+    pub kbps: u32,
+}
+
+impl Default for VerticalCfg {
+    fn default() -> Self {
+        VerticalCfg { on: false, width: 1080, height: 1920, kbps: 6000 }
     }
 }
 
@@ -796,6 +883,28 @@ mod tests {
         assert!(p.contains(60., 70.) && !p.contains(5., 70.));
         let fit = Item { bounds: Bounds::Inner, bw: 100., bh: 100., ..Default::default() }.place((200., 100.));
         assert_eq!((fit.hw, fit.hh, fit.cy), (50., 25., 50.));
+    }
+
+    #[test]
+    fn every_scene_has_its_vertical() {
+        let mut p = Project::default();
+        p.stand_up();
+        assert!(p.verticals.is_empty() && p.editing() == 1);
+        (p.settings.vertical.on, p.upright) = (true, true);
+        p.scenes.push(Scene { id: 50, name: "B".into(), ..Default::default() });
+        p.stand_up();
+        let v = p.vertical(1).unwrap();
+        assert!(p.editing() == v && p.canvas(v) == (1080, 1920) && p.canvas(1) == (1920, 1080));
+        let size = (1920., 1080.);
+        let at = p.scene(v).unwrap().items[0].place(size);
+        assert_eq!((at.cx, at.cy.round(), at.hw), (540., 960., 540.));
+        assert!(p.visible_sources(v).len() == 1 && !p.would_loop(v, 1));
+        let before = p.clone();
+        p.stand_up();
+        assert!(p == before);
+        p.remove_scene(1);
+        p.stand_up();
+        assert!(p.verticals.len() == 1 && p.vertical(50).is_some() && !p.sources.iter().any(|s| s.kind == Kind::Scene { scene: 1 }));
     }
 
     #[test]

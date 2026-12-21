@@ -44,6 +44,9 @@ escena que estaba al aire: si la habías cambiado, cambiala de nuevo.
 
 - `scenes`: `{id, name, items, fx, transition}`. En `items` la primera es la de más arriba. `transition` es la propia al
   entrar a esa escena, o `null`.
+- `verticals`: igual que `scenes`, pero para el lienzo vertical (`settings.vertical`: `on`, `width`, `height`, `kbps`). La de
+  cada escena es la que tiene el id de su campo `vertical`; se crean solas al prenderlo. No se puede ir a una: no van en
+  `program` ni en `preview`. `upright` dice cuál de los dos lienzos se edita.
 - `items`: dónde va una fuente en esa escena. `source` (su id), `visible`, `locked`, `x` e `y` (esquina, en píxeles del
   lienzo), `sx` y `sy` (escala; negativa espeja), `rot` (grados), `crop` (`[izquierda, arriba, derecha, abajo]` en
   píxeles de la fuente), `blend`, `scaling`, y `bounds` con `bw` y `bh` para meterla en una caja.

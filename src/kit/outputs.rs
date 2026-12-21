@@ -99,6 +99,7 @@ pub fn make_filler(cfg: &Value, name: &str) -> Res<Vec<Tag>> {
     }
     let (w, h) = str_of(cfg, "resolution").split_once('x').ok_or("La resolución está mal en config.json.")?;
     let (fps, kbps, secs) = (num(&cfg["fps"]).max(1), num(&cfg["video_bitrate_kbps"]).max(500), cfg["delay_seconds"].as_f64().unwrap_or(15.));
+    let side = w.parse::<u32>().unwrap_or(1920).min(h.parse().unwrap_or(1080)); // el lado corto: en vertical el texto tiene que entrar a lo ancho
     let file = if str_of(cfg, "filler_mode") == "file" { str_of(cfg, "filler_file") } else { "" };
     let file = if file.is_empty() { None } else { Some(dir().join(file)) };
     let text = Some(str_of(cfg, "filler_text")).filter(|t| !t.is_empty()).unwrap_or("Activando delay");
@@ -140,9 +141,10 @@ pub fn make_filler(cfg: &Value, name: &str) -> Res<Vec<Tag>> {
             let esc = |p: PathBuf| p.to_string_lossy().replace('\\', "/").replace(':', "\\:"); // "C:" rompe el filtro
             let font = Path::new(&std::env::var("WINDIR").unwrap_or("C:\\Windows".into())).join("Fonts\\arialbd.ttf");
             format!(
-                "drawtext=fontfile='{}':textfile='{}':expansion=none:text_align=C:fontsize=h/12:fontcolor=white:x=(w-tw)/2:y=(h-th)/2",
+                "drawtext=fontfile='{}':textfile='{}':expansion=none:text_align=C:fontsize={}:fontcolor=white:x=(w-tw)/2:y=(h-th)/2",
                 esc(font),
-                esc(txt)
+                esc(txt),
+                side / 12
             )
         }
     };
@@ -174,10 +176,10 @@ pub fn make_filler(cfg: &Value, name: &str) -> Res<Vec<Tag>> {
 }
 
 /// El cartel que sostiene las conexiones mientras el estudio vuelve.
-pub fn make_hold(cfg: &Value) -> Vec<Tag> {
+pub fn make_hold(cfg: &Value, name: &str) -> Vec<Tag> {
     let mut c = cfg.clone();
     (c["filler_mode"], c["filler_text"], c["delay_seconds"]) = ("text".into(), "Ya volvemos".into(), 10.into());
-    make_filler(&c, "ya-volvemos").unwrap_or_else(|e| {
+    make_filler(&c, name).unwrap_or_else(|e| {
         log(&format!("Sin cartel de «Ya volvemos»: {e}"));
         vec![]
     })

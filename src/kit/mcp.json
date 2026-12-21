@@ -193,7 +193,7 @@
      },
      "datos": {
       "type": "object",
-      "description": "Según que. delay: {mode: text|file|rewind, text, file, loops, seconds (5 a 600)}. prioridad: {principal: id o vacío, piso: kbps}. destino_agregar: {name, url, key}. destino_cambiar: {id, url, key}. destino_prender: {id, enabled}. destino_bitrate: {id, bitrate: kbps o 0}. destino_borrar: {id}. bot: los campos a reemplazar, enteros, entre comandos, timers, banear_frases, no_banear y espera_lista_comandos. titulo (cambia el canal de verdad): {titulo, idioma, etiquetas, plataformas: [twitch, kick], categorias: {twitch: id, kick: id}}. preset: {nombre, titulo, idioma, etiquetas, categorias: {twitch: {id, nombre}, kick: {id, nombre}}}. preset_borrar: {nombre}. escenas: {escena: preset}, reemplaza todas."
+      "description": "Según que. delay: {mode: text|file|rewind, text, file, loops, seconds (5 a 600)}. prioridad: {principal: id o vacío, piso: kbps}. destino_agregar: {name, url, key, vertical: true si recibe el lienzo vertical}. destino_cambiar: {id, y lo que cambie de url, key, vertical}. destino_prender: {id, enabled}. destino_bitrate: {id, bitrate: kbps o 0}. destino_borrar: {id}. bot: los campos a reemplazar, enteros, entre comandos, timers, banear_frases, no_banear y espera_lista_comandos. titulo (cambia el canal de verdad): {titulo, idioma, etiquetas, plataformas: [twitch, kick], categorias: {twitch: id, kick: id}}. preset: {nombre, titulo, idioma, etiquetas, categorias: {twitch: {id, nombre}, kick: {id, nombre}}}. preset_borrar: {nombre}. escenas: {escena: preset}, reemplaza todas."
      }
     },
     "required": [
