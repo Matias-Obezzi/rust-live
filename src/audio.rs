@@ -26,6 +26,11 @@ struct FeedState {
     q: VecDeque<f32>,
     ready: bool,
     delay: usize,
+    /// Lo mínimo que quedó en la cola en el último segundo, y cuánto se sacó desde que se mide.
+    least: usize,
+    pulled: usize,
+    /// Cuadros de menos (o de más) que se toman por bloque: el reloj de un dispositivo nunca va igual que el de la PC.
+    stretch: isize,
 }
 
 impl Feed {
@@ -38,7 +43,8 @@ impl Feed {
             s.q.drain(..extra);
         }
     }
-    /// Llena `out`; si falta audio, completa con silencio y vuelve a juntar colchón antes de seguir.
+    /// Llena `out`; si falta audio, completa con silencio y vuelve a juntar colchón antes de seguir. Para que no falte ni sobre,
+    /// estira o achica cada bloque un cuadro (0,2 %, no se oye) según cómo venga la cola.
     pub fn pull(&self, out: &mut [f32], delay_ms: u32) {
         let mut s = self.0.lock();
         let delay = delay_ms as usize * 96;
@@ -47,17 +53,33 @@ impl Feed {
         }
         let want = delay + CUSHION;
         if !s.ready && s.q.len() >= want + out.len() {
-            s.ready = true;
+            (s.ready, s.least, s.pulled, s.stretch) = (true, usize::MAX, 0, 0);
         }
         if s.ready && s.q.len() > want + out.len() + SLACK {
             let extra = (s.q.len() - want - out.len()) & !1;
             s.q.drain(..extra);
         }
-        let n = if s.ready { out.len().min(s.q.len()) } else { 0 };
-        out.iter_mut().zip(s.q.drain(..n)).for_each(|(d, v)| *d = v);
-        out[n..].fill(0.);
-        if n < out.len() {
-            s.ready = false;
+        let frames = out.len() / 2;
+        let from = frames.saturating_add_signed(-s.stretch);
+        if s.ready && s.stretch != 0 && frames > 1 && s.q.len() >= (from + 1) * 2 {
+            for (i, d) in out.iter_mut().enumerate() {
+                let at = (i / 2) as f32 * from as f32 / frames as f32;
+                let (a, b) = (s.q[at as usize * 2 + i % 2], s.q[at as usize * 2 + 2 + i % 2]);
+                *d = a + (b - a) * at.fract();
+            }
+            s.q.drain(..from * 2);
+        } else {
+            let n = if s.ready { out.len().min(s.q.len()) } else { 0 };
+            out.iter_mut().zip(s.q.drain(..n)).for_each(|(d, v)| *d = v);
+            out[n..].fill(0.);
+            if n < out.len() {
+                s.ready = false;
+            }
+        }
+        (s.least, s.pulled) = (s.least.min(s.q.len()), s.pulled + out.len());
+        if s.pulled >= 96000 {
+            s.stretch = if s.least < delay + CUSHION / 2 { 1 } else if s.least > delay + CUSHION * 3 / 2 { -1 } else { 0 };
+            (s.least, s.pulled) = (usize::MAX, 0);
         }
     }
 }
@@ -390,5 +412,33 @@ mod tests {
         }
         f.pull(&mut out, 200);
         assert_eq!(out[0], 960.);
+    }
+
+    /// Media hora de un dispositivo un poco más lento o más rápido que la PC: ni silencios ni saltos.
+    #[test]
+    fn a_device_with_another_clock_never_cuts() {
+        for ppm in [-1000., -100., 0., 100., 1000.] {
+            let (f, mut out) = (Feed::default(), [0f32; BLOCK]);
+            let (mut sent, mut due, mut last) = (0u32, 0f64, None);
+            for _ in 0..180_000 {
+                due += 1. + ppm / 1e6;
+                while due >= 1. {
+                    due -= 1.;
+                    let block: Vec<f32> = (0..BLOCK).map(|i| ((sent + i as u32 / 2) % 48000) as f32 + 1.).collect();
+                    f.push(&block);
+                    sent += BLOCK as u32 / 2;
+                }
+                f.pull(&mut out, 0);
+                for s in out.chunks_exact(2) {
+                    if let Some(l) = last {
+                        let step: f32 = s[0] - l;
+                        // la rampa vuelve a empezar cada segundo: ahí el paso es para atrás
+                        assert!(s[0] > 0. && (step < 0. || (0.9..1.1).contains(&step)), "{ppm} ppm: de {l} a {}", s[0]);
+                    }
+                    last = (s[0] > 0.).then_some(s[0]).or(last);
+                }
+            }
+            assert!(f.0.lock().q.len() < CUSHION * 2, "{ppm} ppm: se junta retraso");
+        }
     }
 }
