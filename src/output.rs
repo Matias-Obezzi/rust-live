@@ -53,6 +53,14 @@ pub fn auto_encoder() -> Encoder {
     })
 }
 
+fn finishes_mp4() -> bool {
+    static KNOWS: OnceLock<bool> = OnceLock::new();
+    *KNOWS.get_or_init(|| {
+        let help = tool("ffmpeg").args(["-hide_banner", "-h", "muxer=mp4"]).output();
+        help.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("hybrid_fragmented"))
+    })
+}
+
 fn codec(e: Encoder) -> &'static str {
     match e {
         Encoder::Auto => codec(auto_encoder()),
@@ -248,8 +256,10 @@ impl Output {
         let enc = if flv && matches!(r.encoder, Encoder::NvHevc | Encoder::NvAv1) { Encoder::NvH264 } else { r.encoder };
         let mut rest = vec!["-c:a".into(), "aac".into(), "-b:a".into(), format!("{}k", r.audio_kbps)];
         if matches!(r.container, Container::Mp4 | Container::Mov) {
-            // fragmentado: se puede ver aunque se corte la luz en medio de la grabación
-            rest.extend(["-movflags", "+frag_keyframe+empty_moov+default_base_moof"].map(String::from));
+            // fragmentado: se puede ver aunque se corte la luz en medio de la grabación. Al parar queda como un MP4 común, que abren
+            // todos los editores, si ffmpeg es de los que saben (7.1 o más nuevo)
+            let whole = if finishes_mp4() { "+hybrid_fragmented" } else { "" };
+            rest.extend(["-movflags".into(), format!("+frag_keyframe+empty_moov+default_base_moof{whole}")]);
         }
         rest.push(path.to_string_lossy().into_owned());
         let mut tracks: Vec<usize> = (0..6).filter(|t| r.tracks >> t & 1 != 0).collect();
