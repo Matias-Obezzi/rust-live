@@ -637,6 +637,8 @@ impl Core {
             self.in_kbps.store(input, SeqCst);
             push(&mut inputs, input, 10); // el límite va con el pico: un bache de la entrada no hace tirar de más
             let top = inputs.iter().max().copied().unwrap_or(0);
+            // el primer segundo viene cortado: sin esperar otros, lo que se junta mientras conecta parecería atraso
+            let known = inputs.iter().filter(|i| **i > 0).count() > 2;
             let outs = self.outs();
             let key = |o: &Arc<Output>| Arc::as_ptr(o) as usize;
             sent.retain(|k, _| outs.iter().any(|(_, o)| key(o) == *k));
@@ -647,7 +649,7 @@ impl Core {
                 let s = sent.entry(key(o)).or_default();
                 push(s, done, 6);
                 o.kbps.store((s[s.len() - 1].saturating_sub(s[0]) * 8 / 1000 / (s.len() as u64 - 1).max(1)) as u32, SeqCst);
-                o.limit.store(o.pace(top) as u64 * 1000 / 8 * MAX_LATE, SeqCst);
+                o.limit.store(if known { o.pace(top) as u64 * 1000 / 8 * MAX_LATE } else { 0 }, SeqCst);
                 let drops = o.drops.load(SeqCst);
                 if drops > seen.insert(key(o), drops).unwrap_or(0) {
                     push(&mut self.jumps.lock(), (now() as u64, id.clone()), 300);
