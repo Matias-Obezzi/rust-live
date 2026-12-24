@@ -266,6 +266,8 @@ pub struct App {
     touched: Instant,
     /// La vista previa está quieta porque se está usando otra ventana.
     resting: bool,
+    /// Si la ventana ya está fuera de las capturas.
+    hidden: bool,
     focused: bool,
     leaving: bool,
 }
@@ -322,6 +324,7 @@ pub fn run(sh: Arc<Shared>, rx: Receiver<Cmd>) {
         next_draw: now,
             touched: now,
             resting: false,
+            hidden: false,
         focused: true,
         leaving: false,
     };
@@ -610,6 +613,15 @@ impl App {
         }
         self.autofit();
         self.publish();
+        let hide = self.p.settings.hide_window;
+        if hide != self.hidden
+            && let Some(g) = &self.gfx
+        {
+            self.hidden = hide;
+            if let Err(e) = win::hide_from_capture(hwnd(&g.main.window), hide) {
+                self.toast(format!("No se pudo ocultar la ventana de las capturas: {e}"), true);
+            }
+        }
         waiting.iter().for_each(|tx| _ = tx.try_send(()));
         answers.into_iter().for_each(|(r, tx)| _ = tx.try_send(r));
         if self.polled.elapsed() > Duration::from_millis(500) {

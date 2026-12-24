@@ -72,6 +72,11 @@ pub fn is_visible(h: HWND) -> bool {
     unsafe { IsWindowVisible(h).as_bool() }
 }
 
+/// Saca una ventana propia de todas las capturas de pantalla, o la vuelve a mostrar.
+pub fn hide_from_capture(h: HWND, hide: bool) -> windows::core::Result<()> {
+    unsafe { SetWindowDisplayAffinity(h, if hide { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) }
+}
+
 /// Si se está usando esa ventana, un panel web de adentro o un diálogo suyo.
 pub fn in_use(h: HWND) -> bool {
     unsafe { GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) == h }

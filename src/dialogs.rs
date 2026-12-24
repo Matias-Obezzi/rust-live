@@ -543,6 +543,9 @@ impl App {
                         self.dialog = Some(Dialog::Obs(crate::obs::collections(), None));
                     }
                 });
+                card(ui, "Esta ventana", "Sirve si transmitís la pantalla entera. Tampoco se va a ver al compartir pantalla en Discord ni desde un control remoto.", |ui| {
+                    ui.checkbox(&mut s.hide_window, "Ocultar Rust Live de las capturas de pantalla");
+                });
                 card(ui, "Plataformas, delay, bot y chat", "Apagado queda solo el estudio, transmitiendo directo a un servidor. Estos cambios valen al volver a abrir Rust Live.", |ui| {
                     ui.checkbox(&mut s.kit.enabled, "Prendido");
                     field(ui, "Carpeta de datos (vacía: una propia)", |ui| ui.horizontal(|ui| path_box(ui, "datos", &mut s.kit.data, Picker::Folder, ui.available_width() - 100.)));
