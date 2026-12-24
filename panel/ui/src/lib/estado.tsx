@@ -11,7 +11,7 @@ export interface Destino {
   vertical?: boolean // recibe el lienzo vertical
   state: 'live' | 'idle' | 'error' | 'off'
   error: string
-  bitrate?: number // kbps propios (se recomprime); 0 o ausente: lo mismo que manda el estudio
+  bitrate?: number // kbps propios más bajos; 0 o ausente: lo mismo que manda el estudio
   kbps?: number
   atraso?: number
   descartes?: number

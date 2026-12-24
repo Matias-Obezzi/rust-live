@@ -83,9 +83,9 @@ Sin transmitir ni grabar, suelta el juego mientras jugás: en la vista previa qu
 
 ## Cómo está hecho
 
-`engine.rs` compone en Direct3D 11 (`shaders.hlsl`, `filters.rs`), `audio.rs` mezcla con WASAPI (`dsp.rs`, `vst.rs`), `output.rs` manda a ffmpeg
+`engine.rs` compone en Direct3D 11 (`shaders.hlsl`, `filters.rs`), `audio.rs` mezcla con WASAPI (`dsp.rs`, `vst.rs`), `output.rs` graba con ffmpeg, `live.rs` transmite
 y `ui.rs`/`dialogs.rs` son la interfaz, con egui. `guardian.rs` levanta las partes y `kit/` es lo que sale en vivo:
-`core.rs` (delay y multistream), `panel.rs`, `bot.rs`. `panel/` trae las páginas del panel (React) y las pantallas.
+`core.rs` (delay y multistream), `rtmp.rs` (el envío a cada plataforma), `panel.rs`, `bot.rs`. `panel/` trae las páginas del panel (React) y las pantallas.
 Pruebas: `cargo test`.
 
 El diseño se inspira en [Midulive](https://github.com/midudev/midulive), sin usar su código.

@@ -36,6 +36,11 @@ impl Kit {
         let port = self.state["vertical_port"].as_u64().unwrap_or(0) as u16;
         (port > 0 && self.state["destinations"].as_array()?.iter().any(wants)).then_some(port)
     }
+    /// Los kbps de las otras calidades que hacen falta.
+    pub fn qualities(&self, up: bool) -> Vec<u32> {
+        let l = &self.state[if up { "calidades_vertical" } else { "calidades" }];
+        l.as_array().into_iter().flatten().filter_map(|k| Some(k.as_u64()? as u32)).collect()
+    }
     /// El núcleo está listo para recibir.
     pub fn ready(&self) -> bool {
         self.rtmp_port > 0

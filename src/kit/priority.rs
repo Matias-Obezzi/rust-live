@@ -1,4 +1,4 @@
-//! Plataforma principal: si se atrasa o salta, las demás bajan al piso; si anda bien un rato, vuelven a lo suyo. Cada
+//! Plataforma principal: si se atrasa o salta, las demás bajan al piso; si anda bien un rato, vuelven a lo suyo. Sin NVIDIA cada
 //! cambio reconecta a esa plataforma (unos segundos de corte), por eso va de un solo salto y no de a poco.
 //! Si con las demás en el piso la principal sigue mal, el problema es su conexión: las demás vuelven y no se insiste.
 //! Salvo que otra también se atrase: entonces es la subida, que no da para todas, y las demás quedan en el piso.
@@ -17,8 +17,8 @@ pub struct Link {
     /// kbps con los que está transmitiendo (0: lo que manda OBS) y los que eligió la persona.
     pub bitrate: u32,
     pub wanted: u32,
-    /// Bytes en la cola, sin mandar.
-    pub pending: u64,
+    /// Segundos de atraso.
+    pub late: f64,
     pub drops: u32,
 }
 
@@ -76,9 +76,8 @@ impl Priority {
         if jump {
             self.jumped = now; // cuenta aunque el último cambio sea reciente: se aplica apenas se pueda
         }
-        let late = p.pending as f64 / (input.max(1) as f64 * 125.);
-        self.bad = if late > 2. || jump { self.bad + 1 } else { 0 };
-        self.good_since = if late < 0.5 && !jump { self.good_since.or(Some(now)) } else { None };
+        self.bad = if p.late > 2. || jump { self.bad + 1 } else { 0 };
+        self.good_since = if p.late < 0.5 && !jump { self.good_since.or(Some(now)) } else { None };
         let other = others.iter().find(|o| o.drops > self.others.get(&o.id).copied().unwrap_or(o.drops)).map(|o| o.name.clone());
         self.others = others.iter().map(|o| (o.id.clone(), o.drops)).collect();
         if let Some(other) = other
@@ -135,10 +134,10 @@ mod tests {
         }
         run(&mut s, 100, 110);
         assert!(s.2.is_empty());
-        s.1[0].pending = 3 * 6000 * 125; // 3 s atrasada
+        s.1[0].late = 3.;
         run(&mut s, 200, 203);
         assert_eq!(s.2, [2500]);
-        s.1[0].pending = 0;
+        s.1[0].late = 0.;
         run(&mut s, 300, 301);
         run(&mut s, 400, 401);
         assert_eq!(s.2.len(), 1); // todavía no pasaron 3 min bien

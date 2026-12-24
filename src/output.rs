@@ -2,6 +2,8 @@
 //! llega ya codificado y ffmpeg solo arma el archivo o el envío; si no, le llega crudo (NV12) y lo codifica él.
 use crate::audio::Mix;
 use crate::gpu::Nv12;
+use crate::kit::flv::Tag;
+use crate::live::{self, Extras, To};
 use crate::model::*;
 use crate::nvenc::{self, Rate, Sink, Sinks};
 use crate::win::{self, NO_WINDOW};
@@ -139,17 +141,32 @@ pub struct Output {
     size: (u32, u32),
     /// El video lo codifica la placa, sin pasar por la memoria: cómo, y por dónde llega.
     direct: Option<(nvenc::Config, Arc<Sink>)>,
+    /// Al transmitir: el mismo video en otras calidades.
+    extras: Extras,
+    /// Al transmitir: por dónde sale todo, y quién lo manda.
+    live: Option<SyncSender<Result<Vec<u8>, String>>>,
+    sender: Option<JoinHandle<()>>,
     fps: u32,
     frames: u64,
 }
 
 impl Output {
-    fn start(s: &Settings, video: Video, tracks: &[usize], rest: Vec<String>, path: PathBuf) -> Result<Output, String> {
+    /// `to`: a dónde se transmite; si no, `rest` dice en qué archivo escribe ffmpeg.
+    fn start(s: &Settings, video: Video, tracks: &[usize], rest: Vec<String>, path: PathBuf, to: Option<To>) -> Result<Output, String> {
         let mut c = tool("ffmpeg");
         let size = format!("{}x{}", s.out_width, s.out_height);
         let direct = direct(video, s.fps);
-        c.args(["-y", "-hide_banner", "-loglevel", "error", "-progress", "pipe:1", "-stats_period", "1", "-thread_queue_size", "64"]);
-        if direct.is_some() {
+        c.args(["-y", "-hide_banner", "-loglevel", "error"]);
+        if to.is_none() {
+            c.args(["-progress", "pipe:1", "-stats_period", "1"]);
+        }
+        // al transmitir lo que codifica la placa, ffmpeg solo comprime el audio
+        let video_in = to.is_none() || direct.is_none();
+        if video_in {
+            c.args(["-thread_queue_size", "64"]);
+        }
+        if !video_in {
+        } else if direct.is_some() {
             c.args(["-analyzeduration", "500000", "-f", "mpegts", "-i", "pipe:0"]);
         } else {
             c.args(["-probesize", "32", "-analyzeduration", "0", "-f", "rawvideo", "-pix_fmt", "nv12", "-s", &size, "-r", &s.fps.to_string()])
@@ -166,11 +183,18 @@ impl Output {
             audio.push((*t, tx));
             sockets.push((l, rx));
         }
-        c.args(["-map", "0:v"]);
-        for i in 0..tracks.len() {
-            c.args(["-map", &format!("{}:a", i + 1)]);
+        if video_in {
+            c.args(["-map", "0:v"]);
         }
-        c.args(if direct.is_some() { vec!["-c:v".into(), "copy".into()] } else { video_args(video, s.fps) }).args(&rest);
+        for i in 0..tracks.len() {
+            c.args(["-map", &format!("{}:a", i + video_in as usize)]);
+        }
+        if direct.is_none() {
+            c.args(video_args(video, s.fps));
+        } else if video_in {
+            c.args(["-c:v", "copy"]);
+        }
+        c.args(&rest);
         c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         // si el estudio se cae, ffmpeg no se va con él: ve que se cerró la entrada y termina bien el archivo
         let mut child = c
@@ -182,13 +206,25 @@ impl Output {
         let stats = Arc::new(Mutex::new(Stats::default()));
         let (pipe, out, err) = (child.stdin.take().unwrap(), child.stdout.take().unwrap(), child.stderr.take().unwrap());
         let child = Arc::new(Mutex::new(child));
-        let mut raw = None;
+        let (mut raw, mut live, mut sender) = (None, None, None);
+        let (progress, sound) = if to.is_some() { (None, Some(out)) } else { (Some(out), None) };
+        if let (Some(to), Some(sound)) = (to, sound) {
+            // chico: si la red no da abasto hay que saltear cuadros enseguida, no atrasarse
+            let (tx, rx) = sync_channel(4);
+            let (about, audios, c, st) = (live::about(s, direct.is_some()), tracks.len() as u8, child.clone(), stats.clone());
+            sender = Some(std::thread::spawn(move || live::run(rx, to, about, audios, &c, &st)));
+            let (late, t) = (if direct.is_some() { nvenc::shift(s.fps).1 } else { 0 }, tx.clone());
+            std::thread::spawn(move || live::from_ffmpeg(sound, t, late));
+            live = Some(tx);
+        }
         let direct = match direct {
+            Some(cfg) if live.is_some() => {
+                drop(pipe);
+                Some((cfg, Sink::live(0, 0, live.clone().unwrap())))
+            }
             Some(cfg) => {
-                // un archivo puede trabarse un rato (el disco, ffmpeg que abre) sin frenar al otro que usa el mismo video.
-                // al transmitir no: si no da abasto hay que saltear cuadros enseguida, no atrasarse
-                let room = if matches!(cfg.rate, Rate::Cbr(_)) { 1 } else { s.fps as usize * 4 };
-                let (tx, rx) = sync_channel(room);
+                // un archivo puede trabarse un rato (el disco, ffmpeg que abre) sin frenar al otro que usa el mismo video
+                let (tx, rx) = sync_channel(s.fps as usize * 4);
                 let (killer, st) = (child.clone(), stats.clone());
                 std::thread::spawn(move || write_encoded(pipe, rx, &killer, &st));
                 Some((cfg, Sink::new(cfg.hevc, tx)))
@@ -206,7 +242,7 @@ impl Output {
         }
         let st = stats.clone();
         std::thread::spawn(move || {
-            for line in BufReader::new(out).lines().map_while(Result::ok) {
+            for line in progress.into_iter().flat_map(|p| BufReader::new(p).lines()).map_while(Result::ok) {
                 if let Some(total) = line.strip_prefix("total_size=").and_then(|v| v.parse::<u64>().ok()) {
                     let mut s = st.lock();
                     s.kbps = (total.saturating_sub(s.bytes) * 8 / 1000) as u32;
@@ -223,29 +259,29 @@ impl Output {
         });
         let size = (s.out_width, s.out_height);
         let lead = if direct.is_some() { 0 } else { 3 * 48000 / s.fps as usize * 8 };
-        Ok(Output { child, video: raw, audio, owed: 0, rolling: false, lead, started: Instant::now(), stats, path, size, direct, fps: s.fps, frames: 0 })
+        Ok(Output { child, video: raw, audio, owed: 0, rolling: false, lead, started: Instant::now(), stats, path, size, direct, extras: Extras::default(), live, sender, fps: s.fps, frames: 0 })
     }
 
     pub fn stream(s: &Settings, kit_port: u16) -> Result<Output, String> {
         let c = &s.stream;
-        let url = if c.via_kit {
-            format!("rtmp://127.0.0.1:{kit_port}/live/stream")
+        let to = if c.via_kit {
+            To::Kit(kit_port)
         } else if c.url.trim().is_empty() {
             return Err("Falta el servidor RTMP en Ajustes → Transmisión.".into());
         } else if c.key.trim().is_empty() {
-            c.url.trim().to_string()
+            To::Server(c.url.trim().to_string())
         } else {
-            format!("{}/{}", c.url.trim().trim_end_matches('/'), c.key.trim())
+            To::Server(format!("{}/{}", c.url.trim().trim_end_matches('/'), c.key.trim()))
         };
         // RTMP clásico es H.264: es lo que aceptan Rust Live y todas las plataformas
         let enc = if matches!(c.encoder, Encoder::NvHevc | Encoder::NvAv1) { Encoder::NvH264 } else { c.encoder };
         let mut rest = vec!["-c:a".into(), "aac".into(), "-b:a".into(), format!("{}k", c.audio_kbps)];
-        rest.extend(["-flvflags", "no_duration_filesize", "-f", "flv", &url].map(String::from));
+        rest.extend(["-flvflags", "no_duration_filesize", "-flush_packets", "1", "-f", "flv", "pipe:1"].map(String::from));
         let mut tracks = vec![c.track.clamp(1, 6) as usize - 1];
         if c.vod {
             tracks.push(c.vod_track.clamp(1, 6) as usize - 1);
         }
-        Output::start(s, (enc, Rate::Cbr(c.kbps)), &tracks, rest, PathBuf::new())
+        Output::start(s, (enc, Rate::Cbr(c.kbps)), &tracks, rest, PathBuf::new(), Some(to))
     }
 
     pub fn record(s: &Settings) -> Result<Output, String> {
@@ -266,7 +302,7 @@ impl Output {
         if tracks.is_empty() || flv {
             tracks = vec![tracks.first().copied().unwrap_or(0)];
         }
-        Output::start(s, (enc, Rate::Quality(r.quality)), &tracks, rest, path)
+        Output::start(s, (enc, Rate::Quality(r.quality)), &tracks, rest, path, None)
     }
 
     /// Graba de a 2 segundos en un anillo de archivos; guardar la repetición es unir los últimos.
@@ -282,7 +318,7 @@ impl Output {
         rest.extend(["-segment_wrap", &wrap, "-reset_timestamps", "1", "-segment_list_type", "flat", "-segment_list_size", &keep].map(String::from));
         rest.extend(["-segment_list".into(), dir.join("cerrados.txt").to_string_lossy().into_owned()]);
         rest.push(dir.join("%03d.ts").to_string_lossy().into_owned());
-        Output::start(s, (enc, Rate::Quality(s.record.quality)), &[0], rest, dir)
+        Output::start(s, (enc, Rate::Quality(s.record.quality)), &[0], rest, dir, None)
     }
 
     /// `times`: cuántos cuadros dura en la salida (más de 1 si el motor se atrasó).
@@ -300,6 +336,25 @@ impl Output {
             Err(TrySendError::Full(_)) => self.stats.lock().skipped += times as u64,
             Err(TrySendError::Disconnected(_)) => self.video = None,
         }
+    }
+
+    /// Suma y saca calidades. Solo donde al video principal le toca un cuadro clave: así caen siempre juntos, y una plataforma puede
+    /// pasar de una a otra sin que se note.
+    fn tune(&mut self) {
+        let (Some(tx), Some((main, _)), true) = (&self.live, &self.direct, self.frames.is_multiple_of(self.fps as u64 * 2)) else { return };
+        let x = &mut self.extras;
+        x.on.retain(|(k, ..)| x.want.contains(k));
+        for k in &x.want {
+            let cfg = nvenc::Config { rate: Rate::Cbr(*k), ..*main };
+            if cfg != *main && !x.refused.contains(k) && !x.on.iter().any(|(o, ..)| o == k) {
+                x.on.push((*k, cfg, Sink::live(*k, self.frames, tx.clone())));
+            }
+        }
+    }
+
+    /// Los videos que quiere de la placa.
+    fn sinks(&self) -> impl Iterator<Item = (nvenc::Config, &Arc<Sink>)> {
+        self.direct.iter().map(|(c, s)| (*c, s)).chain(self.extras.on.iter().map(|(_, c, s)| (*c, s)))
     }
 
     fn roll(&mut self, times: u32) {
@@ -331,11 +386,11 @@ impl Output {
 
     /// Corta bien: ffmpeg termina de escribir y cierra el archivo. Sigue en otro hilo.
     fn finish(mut self) -> JoinHandle<()> {
-        (self.video, self.direct) = (None, None);
+        (self.video, self.direct, self.live, self.extras) = (None, None, None, Extras::default());
         self.audio.clear();
         std::thread::spawn(move || {
             let limit = Instant::now() + Duration::from_secs(15);
-            while self.alive() && Instant::now() < limit {
+            while (self.alive() || self.sender.as_ref().is_some_and(|s| !s.is_finished())) && Instant::now() < limit {
                 std::thread::sleep(Duration::from_millis(30));
             }
             let _ = self.child.lock().kill();
@@ -387,7 +442,11 @@ fn encode(rx: Receiver<(Arc<Nv12>, Vec<(Sinks, u32)>)>, cfg: nvenc::Config) {
                 let s = match &mut session {
                     Some(s) => s,
                     // si no abre, la próxima va por memoria
-                    None => session.insert(nvenc::Session::open(&t, cfg).inspect_err(|_| nvenc::HERE.store(false, Relaxed))?),
+                    None => session.insert(nvenc::Session::open(&t, cfg).inspect_err(|_| {
+                        if !last.iter().all(|s| s.extra) {
+                            nvenc::HERE.store(false, Relaxed);
+                        }
+                    })?),
                 };
                 for _ in 0..times {
                     s.push(&t, &last)?;
@@ -537,12 +596,17 @@ impl Outputs {
         let size = (t.w, t.h);
         let mut groups: Vec<(nvenc::Config, Vec<Arc<Sink>>)> = vec![];
         for o in self.each(up).filter(|o| o.size == size) {
-            let Some((cfg, sink)) = o.direct.clone() else { continue };
-            o.roll(times);
-            match groups.iter_mut().find(|g| g.0 == cfg) {
-                Some(g) => g.1.push(sink),
-                None => groups.push((cfg, vec![sink])),
+            if o.direct.is_none() {
+                continue;
             }
+            o.tune();
+            for (cfg, sink) in o.sinks() {
+                match groups.iter_mut().find(|g| g.0 == cfg) {
+                    Some(g) => g.1.push(sink.clone()),
+                    None => groups.push((cfg, vec![sink.clone()])),
+                }
+            }
+            o.roll(times);
         }
         for (cfg, to) in groups {
             let i = self.coders.iter().position(|c| (c.cfg, c.size, c.up) == (cfg, size, up)).unwrap_or_else(|| {
@@ -554,10 +618,28 @@ impl Outputs {
                 Err(TrySendError::Full(())) => {
                     self.each(up).filter(|o| o.size == size && o.direct.as_ref().is_some_and(|d| d.0 == cfg)).for_each(|o| o.stats.lock().skipped += times as u64)
                 }
-                Err(TrySendError::Disconnected(())) => drop(self.coders.remove(i)),
+                Err(TrySendError::Disconnected(())) => {
+                    drop(self.coders.remove(i));
+                    for o in self.each(up) {
+                        let x = &mut o.extras;
+                        let lost: Vec<u32> = x.on.extract_if(.., |e| e.1 == cfg).map(|e| e.0).collect();
+                        if let (false, Some(tx)) = (lost.is_empty(), &o.live) {
+                            crate::log(&format!("La placa no puede codificar otra calidad ({lost:?} kbps): la recomprime el núcleo."));
+                            let _ = tx.send(Ok(Tag::new(18, 0, &[]).bytes(0))); // sin kbps: que no cuente más con esto
+                        }
+                        x.refused.extend(lost);
+                    }
+                }
             }
         }
         self.tidy();
+    }
+    /// En qué otras calidades hay que transmitir, en kbps.
+    pub fn qualities(&mut self, up: bool, want: Vec<u32>) {
+        let o = if up { &mut self.vertical } else { &mut self.stream };
+        if let Some(x) = o.as_mut().map(|o| &mut o.extras).filter(|x| x.want != want) {
+            (x.want, x.refused) = (want, vec![]);
+        }
     }
     pub fn audio(&mut self, mix: &Mix) {
         self.each(false).for_each(|o| o.audio(mix));
@@ -566,7 +648,7 @@ impl Outputs {
     /// Un codificador que ya no usa nadie entrega lo que le queda y se cierra.
     fn tidy(&mut self) {
         let mut coders = std::mem::take(&mut self.coders);
-        coders.retain(|c| self.of(c.up).any(|o| o.size == c.size && o.direct.as_ref().is_some_and(|d| d.0 == c.cfg)));
+        coders.retain(|c| self.of(c.up).any(|o| o.size == c.size && o.sinks().any(|s| s.0 == c.cfg)));
         self.coders = coders;
     }
     /// `o` ya tiene que estar afuera de acá.

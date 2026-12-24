@@ -1,4 +1,5 @@
-//! FLV: el formato en que ffmpeg entrega y recibe el stream.
+//! FLV: el formato en que viaja el stream adentro de la PC. El estudio puede mandar el mismo video en varias calidades: las de más
+//! llevan sus kbps en el campo de la pista, que en FLV va siempre en 0.
 use std::io::Read;
 use std::sync::Arc;
 
@@ -11,6 +12,8 @@ pub enum Part {
     Key,
     Frame,
     Skip,
+    /// Video en otra calidad: va con el principal, pero no decide nada. Qué es lo dice `kind`.
+    Alt,
     /// Empieza otro tramo: los tiempos siguen de corrido desde el próximo cuadro clave.
     Resync,
     /// Se cortó la entrada.
@@ -25,14 +28,29 @@ pub struct Tag {
     pub ts: i64,
     pub data: Arc<[u8]>,
     pub part: Part,
+    /// 0: el video principal, o lo que no es video.
+    pub kbps: u32,
 }
 
 impl Tag {
     pub fn new(typ: u8, ts: i64, data: &[u8]) -> Tag {
-        Tag { typ, ts, data: data.into(), part: part(typ, data) }
+        Tag { typ, ts, data: data.into(), part: part(typ, data), kbps: 0 }
     }
     pub fn mark(part: Part) -> Tag {
-        Tag { typ: 0, ts: 0, data: [].into(), part }
+        Tag { typ: 0, ts: 0, data: [].into(), part, kbps: 0 }
+    }
+    /// El mismo, como video de esa calidad.
+    pub fn of(self, kbps: u32) -> Tag {
+        let part = if kbps > 0 && self.typ == 9 && self.part != Part::Skip { Part::Alt } else { self.part };
+        Tag { kbps, part, ..self }
+    }
+    /// Config, cuadro clave o cuadro, sea de la calidad que sea.
+    pub fn kind(&self) -> Part {
+        if self.part == Part::Alt { part(self.typ, &self.data) } else { self.part }
+    }
+    /// Cuánto ocupa.
+    pub fn size(&self) -> i64 {
+        self.data.len() as i64 + 15
     }
     pub fn bytes(&self, ts: i64) -> Vec<u8> {
         let (n, ts) = (self.data.len() as u32, ts as u32);
@@ -41,7 +59,7 @@ impl Tag {
         b.extend(&n.to_be_bytes()[1..]);
         b.extend(&ts.to_be_bytes()[1..]);
         b.push((ts >> 24) as u8);
-        b.extend([0; 3]);
+        b.extend(&self.kbps.to_be_bytes()[1..]);
         b.extend(&self.data[..]);
         b.extend((11 + n).to_be_bytes());
         b
@@ -50,11 +68,13 @@ impl Tag {
     pub fn extra(&self) -> bool {
         self.typ == 8 && self.data.len() > 6 && self.data[0] == 0x95 && self.data[6] != 0
     }
-    /// Tipo, pista y clase de config: cada pista lleva su config y sus tiempos aparte.
-    pub fn track(&self) -> (u8, u8, u8) {
-        if self.extra() { (self.typ, self.data[6], self.data[1] & 0x0F) } else { (self.typ, 0, 0) }
+    /// Tipo, pista, clase de config y calidad: cada una lleva su config y sus tiempos aparte.
+    pub fn track(&self) -> Track {
+        if self.extra() { (self.typ, self.data[6], self.data[1] & 0x0F, 0) } else { (self.typ, 0, 0, self.kbps) }
     }
 }
+
+pub type Track = (u8, u8, u8, u32);
 
 fn part(typ: u8, d: &[u8]) -> Part {
     if d.len() < 2 {
@@ -74,7 +94,8 @@ fn part(typ: u8, d: &[u8]) -> Part {
         },
         8 if d[0] >> 4 == 10 && d[1] == 0 => Part::Header,
         8 => Part::Frame,
-        _ => Part::Skip, // metadata (18): ffmpeg genera la suya
+        18 => Part::Header, // las medidas del video
+        _ => Part::Skip,
     }
 }
 
@@ -86,6 +107,10 @@ impl<R: Read> Reader<R> {
         let mut h = [0; 13];
         (r.read_exact(&mut h).is_ok() && &h[..3] == b"FLV").then_some(Reader(r))
     }
+    /// Los tags sueltos, sin el encabezado del archivo.
+    pub fn bare(r: R) -> Reader<R> {
+        Reader(r)
+    }
 }
 
 impl<R: Read> Iterator for Reader<R> {
@@ -96,7 +121,7 @@ impl<R: Read> Iterator for Reader<R> {
         let mut data = vec![0; u32::from_be_bytes([0, h[1], h[2], h[3]]) as usize + 4];
         self.0.read_exact(&mut data).ok()?;
         data.truncate(data.len() - 4);
-        Some(Tag::new(h[0], u32::from_be_bytes([h[7], h[4], h[5], h[6]]) as i64, &data))
+        Some(Tag::new(h[0], u32::from_be_bytes([h[7], h[4], h[5], h[6]]) as i64, &data).of(u32::from_be_bytes([0, h[8], h[9], h[10]])))
     }
 }
 
@@ -111,6 +136,9 @@ mod tests {
         let all: Vec<Tag> = Reader::new(&file[..]).unwrap().collect();
         assert_eq!(all, [t.clone()]); // el último está cortado
         assert_eq!(t.part, Part::Key);
+        let low = t.of(2500);
+        let back = Reader::bare(&low.bytes(low.ts)[..]).next().unwrap();
+        assert!(back == low && back.part == Part::Alt && back.kind() == Part::Key && back.track() == (9, 0, 0, 2500));
     }
 
     #[test]
@@ -118,6 +146,6 @@ mod tests {
         let (cfg, frame) = (Tag::new(8, 0, b"\x95\x00mp4a\x01\x11\x90"), Tag::new(8, 0, b"\x95\x01mp4a\x01\x21"));
         assert!(cfg.part == Part::Header && frame.part == Part::Frame && frame.extra());
         let main = Tag::new(8, 0, b"\xaf\x00\x11\x90");
-        assert!(!main.extra() && main.track() == (8, 0, 0) && cfg.track() != main.track());
+        assert!(!main.extra() && main.track() == (8, 0, 0, 0) && cfg.track() != main.track());
     }
 }

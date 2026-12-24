@@ -38,7 +38,7 @@ function Bitrate({ d, refrescar }: { d: Destino; refrescar: () => void }) {
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="obs">Igual que el estudio</SelectItem>
-            <SelectItem value="propio">Propio (recomprime)</SelectItem>
+            <SelectItem value="propio">Propio</SelectItem>
           </SelectContent>
         </Select>
       </div>
@@ -65,7 +65,7 @@ function Bitrate({ d, refrescar }: { d: Destino; refrescar: () => void }) {
               locale="es-AR"
             />
           </div>
-          {/* este sigue con botón: en vivo, cada cambio corta a esa plataforma unos segundos */}
+          {/* este sigue con botón: sin NVIDIA, cada cambio en vivo corta a esa plataforma unos segundos */}
           <Button type="submit" size="sm" variant="secondary" disabled={!propio || propio === d.bitrate}>
             Aplicar
           </Button>
@@ -212,7 +212,7 @@ export function Prioridades() {
           <p className="text-sm text-muted-foreground">Sirve con dos plataformas o más: agregá otra en Plataformas.</p>
         )}
       </Seccion>
-      <Seccion titulo="Bitrate de cada plataforma" descripcion="Igual que el estudio, o uno propio: esa plataforma se recomprime con la placa de video.">
+      <Seccion titulo="Bitrate de cada plataforma" descripcion="Igual que el estudio, o uno propio más bajo.">
         <div className="space-y-4">
           {s.destinations.length ? (
             <ul className="divide-y">

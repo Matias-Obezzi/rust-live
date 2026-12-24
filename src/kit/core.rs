@@ -1,7 +1,7 @@
-//! Núcleo de transmisión: el estudio (u OBS) → acá (RTMP local) → Twitch, YouTube, Kick… todos con el mismo delay.
-//! Reenvía sin recodificar a cada destino. Al activar el delay manda un video de relleno mientras guarda lo que llega, y
+//! Núcleo de transmisión: el estudio (u OBS, por RTMP) → acá → Twitch, YouTube, Kick… todos con el mismo delay.
+//! Reenvía sin recodificar a cada destino; si uno va a menos kbps, el estudio manda también esa calidad. Al activar el delay manda un video de relleno mientras guarda lo que llega, y
 //! después sigue con lo guardado. Si el estudio se cae, sostiene las conexiones con un cartel hasta que vuelve.
-use super::flv::{Part, Reader, Tag};
+use super::flv::{Part, Reader, Tag, Track};
 use super::http::{Reply, Request, unquote};
 use super::outputs::*;
 use super::priority::{FLOOR, Link, Priority};
@@ -12,6 +12,7 @@ use parking_lot::{Condvar, Mutex};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, OnceLock, Weak};
@@ -35,6 +36,10 @@ fn upright(cfg: &Value) -> Option<Value> {
     let mut c = cfg.clone();
     v.iter().for_each(|(k, v)| c[k] = v.clone());
     Some(c)
+}
+
+fn floor(cfg: &Value) -> u32 {
+    Some(num(&cfg["piso"])).filter(|f| *f > 0).unwrap_or(FLOOR)
 }
 
 fn enabled(d: &Value) -> bool {
@@ -109,7 +114,8 @@ impl State {
 
     fn start_filler(&mut self, now: f64, out: &mut Vec<Tag>) {
         if let Some(f) = self.next_filler.take().filter(|f| !f.is_empty()) {
-            let (h, f) = f.into_iter().filter(|t| t.part != Part::Skip).partition(|t| t.part == Part::Header);
+            // sin sus medidas: durante el stream valen las del estudio
+            let (h, f) = f.into_iter().filter(|t| t.part != Part::Skip && t.typ != 18).partition(|t| t.part == Part::Header);
             (self.filler_headers, self.filler) = (h, f);
         }
         (self.filling, self.fi, self.t0) = (true, 0, now);
@@ -249,7 +255,7 @@ impl State {
             out.push(Tag::mark(Part::Resync));
         }
         while let Some(t) = self.sign.get(h.at).filter(|t| (t.ts - self.sign[0].ts) as f64 <= (now - h.start) * 1000.) {
-            if t.part != Part::Skip {
+            if t.part != Part::Skip && t.typ != 18 {
                 out.push(t.clone());
             }
             h.at += 1;
@@ -266,7 +272,7 @@ struct Emitter {
     last_out: i64,
     last_pts: i64,
     /// Último tiempo por pista: la del VOD no empuja los tiempos del audio principal.
-    last: HashMap<(u8, u8), i64>,
+    last: HashMap<Track, i64>,
     wall: Option<Instant>,
 }
 
@@ -283,12 +289,11 @@ impl Emitter {
             self.offset = (self.last_out + gap).max(self.last_pts + 33) - t.ts;
             self.synced = true;
         }
-        let (typ, track, _) = t.track();
-        let last = self.last.entry((typ, track)).or_insert(0);
+        let last = self.last.entry(t.track()).or_insert(0);
         let ts = (t.ts + self.offset).max(*last);
         *last = ts;
         self.last_out = self.last_out.max(ts);
-        if typ == 9 && t.data.len() > 4 {
+        if t.typ == 9 && t.data.len() > 4 {
             let shift = i32::from_be_bytes([t.data[2], t.data[3], t.data[4], 0]) >> 8;
             self.last_pts = self.last_pts.max(ts + shift as i64);
         }
@@ -325,7 +330,10 @@ pub struct Core {
     busy: Mutex<String>,
     lengths: Mutex<HashMap<(String, Duration), Option<f64>>>,
     previews: [Preview; 2],
+    /// Solo si transmite otro programa: el ffmpeg que habla RTMP con él.
     ingest: Mutex<Option<Arc<Proc>>>,
+    /// kbps del video principal, si el estudio puede mandar también otras calidades. 0: no puede.
+    top: AtomicU32,
     port: AtomicU32,
     /// Estaba con delay cuando se cayó este proceso: se vuelve a activar apenas hay señal.
     delay_again: AtomicBool,
@@ -408,18 +416,41 @@ impl Core {
         let mut list = vec![];
         for d in dests(&cfg).iter().filter(|d| enabled(d) && is_vertical(d) == self.main.get().is_some()) {
             let (id, url) = (str_of(d, "id").to_string(), dest_url(d));
-            let kbps = cut.get(&id).copied().unwrap_or_else(|| num(&d["bitrate"])); // lo bajado por la prioridad manda
+            let mut kbps = cut.get(&id).copied().unwrap_or_else(|| num(&d["bitrate"])); // lo bajado por la prioridad manda
+            let top = self.top.load(SeqCst);
+            if top > 0 && kbps >= top {
+                kbps = 0; // más que el estudio no hay
+            }
+            let recode = top == 0 && kbps > 0;
             let o = match old.iter().find(|(i, _)| *i == id).map(|(_, o)| o.clone()) {
-                Some(o) if o.url == url && o.bitrate == kbps => o,
+                Some(o) if o.url == url && o.recode == recode && (!recode || o.bitrate.load(SeqCst) == kbps) => {
+                    o.bitrate.store(kbps, SeqCst);
+                    o
+                }
                 before => {
                     before.iter().for_each(|b| b.close());
-                    Output::new(url, kbps, before)
+                    Output::new(url, kbps, recode, before)
                 }
             };
             list.push((id, o));
         }
         old.iter().filter(|(id, _)| !list.iter().any(|(i, _)| i == id)).for_each(|(_, o)| o.close());
         *self.outs.lock() = Arc::new(list);
+    }
+
+    /// Las calidades que el estudio tiene que mandar además de la principal, en kbps.
+    fn qualities(&self) -> Vec<u32> {
+        let (cfg, cut, top) = (self.cfg.lock().clone(), self.prio.lock().cut.clone(), self.top.load(SeqCst));
+        let mine: Vec<&Value> = dests(&cfg).iter().filter(|d| enabled(d) && is_vertical(d) == self.main.get().is_some()).collect();
+        let mut l: Vec<u32> = mine.iter().map(|d| num(&d["bitrate"])).chain(cut.into_values()).collect();
+        // con delay lo que se pida ahora sale recién dentro de un rato: la del piso va siempre, por si hay que bajar a las demás
+        if mine.len() > 1 && mine.iter().any(|d| d["id"] == cfg["principal"]) && self.behind() > 0. {
+            l.push(floor(&cfg));
+        }
+        l.retain(|k| (1..top).contains(k));
+        l.sort();
+        l.dedup();
+        l
     }
 
     fn emit(&self, t: Tag) {
@@ -435,14 +466,15 @@ impl Core {
             Part::Header => {
                 put_header(&mut e.headers, &t);
                 self.previews[1].feed(&t, e.last_out);
-                let blob: Arc<[u8]> = t.bytes(e.last_out).into();
-                outs.iter().for_each(|(_, o)| o.header(&blob, t.extra()));
+                let t = Tag { ts: e.last_out, ..t };
+                outs.iter().for_each(|(_, o)| o.header(t.clone()));
             }
-            Part::Key | Part::Frame => {
+            Part::Alt if t.kind() == Part::Header => put_header(&mut e.headers, &t),
+            Part::Key | Part::Frame | Part::Alt => {
                 let Some(ts) = e.time(&t) else { return };
-                let blob: Arc<[u8]> = t.bytes(ts).into();
-                outs.iter().for_each(|(_, o)| o.send(&blob, &t, &e.headers, ts));
                 self.previews[1].feed(&t, ts);
+                let t = Tag { ts, ..t };
+                outs.iter().for_each(|(_, o)| o.send(&t, &e.headers));
             }
             Part::Skip | Part::Cut => {}
         }
@@ -465,85 +497,127 @@ impl Core {
         cfg["vertical"].is_object() && dests(&cfg).iter().any(|d| enabled(d) && is_vertical(d))
     }
 
-    /// Recibe el stream. ffmpeg hace de servidor RTMP: si se cae, se levanta otro.
+    /// Recibe el stream: del estudio directo, o de otro programa por RTMP.
     fn receive(&self) {
         let tall = self.main.get().is_some();
         // lejos del otro: buscando un puerto libre a la vez podrían elegir el mismo
         let first = num(&self.cfg.lock()["listen_port"]).clamp(1, 65000) as u16 + if tall { 100 } else { 0 };
-        let mut told = false;
         loop {
             if tall && !self.wanted() {
                 self.port.store(0, SeqCst);
                 std::thread::sleep(Duration::from_secs(1));
                 continue;
             }
-            if !has_ffmpeg() {
-                if !std::mem::replace(&mut told, true) {
-                    log("Falta ffmpeg: winget install ffmpeg. Apenas esté, sigue solo.");
-                }
-                std::thread::sleep(Duration::from_secs(5));
-                continue;
-            }
             // el de siempre, salvo que lo tenga otro programa (por ejemplo, otro Rust Live abierto)
             let port = win::free_port(first);
-            let child = tool("ffmpeg")
-                .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-listen", "1", "-i", &format!("rtmp://127.0.0.1:{port}/live/stream")])
-                .args(["-map", "0", "-c", "copy", "-f", "flv", "-flush_packets", "1", "-"])
-                .stdout(Stdio::piped())
-                .spawn();
-            let Ok(mut child) = child else {
+            let Ok(l) = TcpListener::bind(("127.0.0.1", port)) else {
                 std::thread::sleep(Duration::from_secs(5));
                 continue;
             };
             if self.port.swap(port as u32, SeqCst) != port as u32 {
-                log(&format!("Esperando el stream en rtmp://127.0.0.1:{port}/live"));
+                log(&format!("Esperando el stream en el puerto {port} (rtmp://127.0.0.1:{port}/live para otro programa)."));
             }
-            let began = Instant::now();
-            let out = child.stdout.take().unwrap();
-            let proc = Proc::new(child);
-            *self.ingest.lock() = Some(proc.clone());
-            let mut connected = false;
-            for t in Reader::new(BufReader::with_capacity(1 << 16, out)).into_iter().flatten() {
-                self.received.fetch_add(t.data.len() as u64 + 15, SeqCst);
-                if !std::mem::replace(&mut connected, true) {
-                    log(if tall { "Entrada vertical conectada." } else { "Entrada conectada." });
-                    // si el horizontal ya va con delay, el vertical entra igual de atrasado
-                    let late = self.main.get().and_then(Weak::upgrade).map_or(0., |m| m.behind());
-                    let mut s = self.st.lock();
-                    if late > 0. && !s.filling && s.delay == 0. {
-                        s.delay = late;
-                    }
-                    s.connected = true;
-                    drop(s);
-                    self.previews[0].stop(); // los tiempos vuelven a 0: decodificador nuevo
+            for c in l.incoming().map_while(Result::ok) {
+                let mut kind = [0];
+                let _ = c.set_read_timeout(Some(Duration::from_secs(5)));
+                let ok = c.peek(&mut kind).is_ok();
+                let _ = c.set_read_timeout(None);
+                match kind[0] {
+                    b'F' if ok => self.take(c),
+                    3 if ok => self.translate(c, port).unwrap_or_else(|e| log(&e)),
+                    _ => {}
                 }
-                if t.part == Part::Skip {
-                    continue;
+                if tall && !self.wanted() {
+                    break;
                 }
-                self.previews[0].feed(&t, t.ts);
-                if t.part == Part::Key && self.st.lock().has_filler() && self.delay_again.swap(false, SeqCst) {
-                    log("Estaba con delay antes de la caída: se vuelve a activar.");
-                    self.request(Want::Delay);
-                }
+            }
+        }
+    }
+
+    /// Otro programa que transmite acá: un ffmpeg habla RTMP con él y entrega FLV.
+    fn translate(&self, mut from: TcpStream, port: u16) -> Res<()> {
+        let inner = win::free_port(port + 1);
+        let mut child = tool("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-listen", "1", "-i", &format!("rtmp://127.0.0.1:{inner}/live/stream")])
+            .args(["-map", "0", "-c", "copy", "-f", "flv", "-flush_packets", "1", "-"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|_| "Falta ffmpeg: winget install ffmpeg.")?;
+        let out = child.stdout.take().unwrap();
+        let proc = Proc::new(child);
+        *self.ingest.lock() = Some(proc.clone());
+        // tarda un poco en escuchar
+        let to = (0..100).find_map(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            TcpStream::connect(("127.0.0.1", inner)).ok()
+        });
+        if let Some(mut to) = to
+            && let (Ok(mut back), Ok(mut reply)) = (to.try_clone(), from.try_clone())
+        {
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut from, &mut to);
+                let _ = to.shutdown(std::net::Shutdown::Both);
+            });
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut back, &mut reply);
+                let _ = reply.shutdown(std::net::Shutdown::Both);
+            });
+            self.take(out);
+        }
+        proc.kill();
+        let _ = proc.wait(Duration::from_secs(5));
+        Ok(())
+    }
+
+    /// Lo que llega, hasta que se corta.
+    fn take(&self, from: impl Read) {
+        let tall = self.main.get().is_some();
+        let mut connected = false;
+        for mut t in Reader::new(BufReader::with_capacity(1 << 16, from)).into_iter().flatten() {
+            if t.part != Part::Alt {
+                self.received.fetch_add(t.size() as u64, SeqCst);
+            }
+            if !std::mem::replace(&mut connected, true) {
+                log(if tall { "Entrada vertical conectada." } else { "Entrada conectada." });
+                // si el horizontal ya va con delay, el vertical entra igual de atrasado
+                let late = self.main.get().and_then(Weak::upgrade).map_or(0., |m| m.behind());
                 let mut s = self.st.lock();
-                if t.part == Part::Header {
-                    put_header(&mut s.live, &t);
+                if late > 0. && !s.filling && s.delay == 0. {
+                    s.delay = late;
                 }
-                s.buf.push_back(In { at: clock(), tag: t });
+                s.connected = true;
                 drop(s);
-                self.cv.notify_one();
+                self.previews[0].stop(); // los tiempos vuelven a 0: decodificador nuevo
             }
-            proc.kill();
-            let _ = proc.wait(Duration::from_secs(5));
-            if connected {
-                log("Entrada desconectada.");
-                self.previews[0].stop(); // sin esto el panel queda con el último cuadro congelado
-                let mut s = self.st.lock();
-                s.connected = false;
-                s.buf.push_back(In { at: clock(), tag: Tag::mark(Part::Cut) });
-            } else if began.elapsed() < Duration::from_secs(1) {
-                std::thread::sleep(Duration::from_secs(1)); // no llegó ni a escuchar
+            if t.typ == 18 {
+                // cada entrada dice si puede mandar otras calidades
+                let top = std::mem::take(&mut t.kbps);
+                if self.top.swap(top, SeqCst) != top {
+                    self.sync();
+                }
             }
+            if t.part == Part::Skip {
+                continue;
+            }
+            self.previews[0].feed(&t, t.ts);
+            if t.part == Part::Key && self.st.lock().has_filler() && self.delay_again.swap(false, SeqCst) {
+                log("Estaba con delay antes de la caída: se vuelve a activar.");
+                self.request(Want::Delay);
+            }
+            let mut s = self.st.lock();
+            if t.kind() == Part::Header {
+                put_header(&mut s.live, &t);
+            }
+            s.buf.push_back(In { at: clock(), tag: t });
+            drop(s);
+            self.cv.notify_one();
+        }
+        if connected {
+            log("Entrada desconectada.");
+            self.previews[0].stop(); // sin esto el panel queda con el último cuadro congelado
+            let mut s = self.st.lock();
+            s.connected = false;
+            s.buf.push_back(In { at: clock(), tag: Tag::mark(Part::Cut) });
         }
     }
 
@@ -562,18 +636,18 @@ impl Core {
             before = total;
             self.in_kbps.store(input, SeqCst);
             push(&mut inputs, input, 10); // el límite va con el pico: un bache de la entrada no hace tirar de más
-            let top = inputs.iter().max().copied().unwrap_or(0) as u64;
+            let top = inputs.iter().max().copied().unwrap_or(0);
             let outs = self.outs();
             let key = |o: &Arc<Output>| Arc::as_ptr(o) as usize;
             sent.retain(|k, _| outs.iter().any(|(_, o)| key(o) == *k));
             seen.retain(|k, _| outs.iter().any(|(_, o)| key(o) == *k));
             for (id, o) in outs.iter() {
-                // recomprimido: lo que sale, no lo que entra. Promedio de 5 s: ffmpeg cuenta lo que sale de a bloques
-                let done = if o.bitrate > 0 { o.encoded.load(SeqCst) } else { o.sent.load(SeqCst) };
+                // promedio de 5 s: ffmpeg cuenta lo que sale de a bloques
+                let done = o.sent.load(SeqCst);
                 let s = sent.entry(key(o)).or_default();
                 push(s, done, 6);
                 o.kbps.store((s[s.len() - 1].saturating_sub(s[0]) * 8 / 1000 / (s.len() as u64 - 1).max(1)) as u32, SeqCst);
-                o.limit.store(top * 1000 / 8 * MAX_LATE, SeqCst);
+                o.limit.store(o.pace(top) as u64 * 1000 / 8 * MAX_LATE, SeqCst);
                 let drops = o.drops.load(SeqCst);
                 if drops > seen.insert(key(o), drops).unwrap_or(0) {
                     push(&mut self.jumps.lock(), (now() as u64, id.clone()), 300);
@@ -591,7 +665,7 @@ impl Core {
                 let d: Map<String, Value> = outs
                     .iter()
                     .filter(|(_, o)| o.running())
-                    .map(|(id, o)| (id.clone(), json!([o.kbps.load(SeqCst), round1(o.pending.load(SeqCst) as f64 / (input as f64 * 125.).max(1.))])))
+                    .map(|(id, o)| (id.clone(), json!([o.kbps.load(SeqCst), round1(o.late(input))])))
                     .collect();
                 push(&mut self.history.lock(), json!({ "t": now() as u64, "in": input, "perdida": *self.loss.lock(), "d": d }), 1800);
             }
@@ -609,15 +683,14 @@ impl Core {
                     id: str_of(d, "id").into(),
                     name: str_of(d, "name").into(),
                     running: o.running(),
-                    bitrate: o.bitrate,
+                    bitrate: o.bitrate.load(SeqCst),
                     wanted: num(&d["bitrate"]),
-                    pending: o.pending.load(SeqCst).max(0) as u64,
+                    late: o.late(input),
                     drops: o.drops.load(SeqCst),
                 })
             })
             .collect();
-        let floor = Some(num(&cfg["piso"])).filter(|f| *f > 0).unwrap_or(FLOOR);
-        let told = self.prio.lock().step(clock(), str_of(&cfg, "principal"), floor, input, &links);
+        let told = self.prio.lock().step(clock(), str_of(&cfg, "principal"), floor(&cfg), input, &links);
         if let Some(t) = told {
             log(&t);
             self.sync();
@@ -735,16 +808,17 @@ impl Core {
                                     "bajado": cut.get(id).copied().unwrap_or(0), "state": "off", "error": "", "vertical": is_vertical(d) });
                 if let Some((_, o)) = outs.iter().find(|(i, _)| i == id) {
                     let (state, error) = o.state();
-                    let late = if input > 0 && state == "live" { round1(o.pending.load(SeqCst) as f64 / (input as f64 * 125.)) } else { 0. };
+                    let late = if input > 0 && state == "live" { round1(o.late(input)) } else { 0. };
                     (v["state"], v["error"], v["kbps"]) = (state.into(), error.into(), o.kbps.load(SeqCst).into());
-                    (v["recomprime"], v["atraso"]) = ((o.bitrate > 0).into(), late.into());
+                    (v["recomprime"], v["atraso"]) = (o.recode.into(), late.into());
                     (v["descartes"], v["ultimo_descarte"]) = (o.drops.load(SeqCst).into(), (*o.last_drop.lock()).into());
                 }
                 v
             })
             .collect();
         s["red"] = json!({ "entrada_kbps": input, "perdida": *self.loss.lock() });
-        s["prioridad"] = json!({ "principal": str_of(&cfg, "principal"), "piso": Some(num(&cfg["piso"])).filter(|p| *p > 0).unwrap_or(FLOOR) });
+        s["prioridad"] = json!({ "principal": str_of(&cfg, "principal"), "piso": floor(&cfg) });
+        (s["calidades"], s["calidades_vertical"]) = (self.qualities().into(), self.tall.get().map(|t| t.qualities()).unwrap_or_default().into());
         s["prueba"] = self.test.lock().clone();
         let file = Path::new(str_of(&cfg, "filler_file")).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
         s["filler"] = json!({ "mode": cfg["filler_mode"].as_str().unwrap_or("text"), "file": file, "loops": num(&cfg["filler_loops"]).max(1),
@@ -756,18 +830,17 @@ impl Core {
     /// Los procesos del núcleo, para Consumo: nombre, detalle, pid y bytes mandados.
     fn parts(&self) -> Value {
         let alive = |p: &Option<Arc<Proc>>| p.as_ref().filter(|p| p.running()).map(|p| p.pid);
+        let all = |c: &Core| c.outs().iter().map(|(_, o)| o.sent.load(SeqCst)).sum::<u64>();
+        let sent = all(self) + self.tall.get().map_or(0, |t| all(t));
         let mut l = vec![
-            json!(["Núcleo de transmisión", "Recibe el stream, guarda el delay y manda a cada plataforma", std::process::id(), null]),
-            json!(["Recepción", "ffmpeg que recibe el stream del estudio", alive(&self.ingest.lock()), self.received.load(SeqCst)]),
+            json!(["Núcleo de transmisión", "Recibe el stream, guarda el delay y manda a cada plataforma", std::process::id(), sent]),
+            json!(["Recepción", "ffmpeg que recibe el stream de otro programa", alive(&self.ingest.lock()), self.received.load(SeqCst)]),
         ];
-        if let Some(pid) = self.tall.get().and_then(|t| alive(&t.ingest.lock())) {
-            l.push(json!(["Recepción vertical", "ffmpeg que recibe el video vertical del estudio", pid, null]));
-        }
         let cfg = self.cfg.lock().clone();
         for d in dests(&cfg) {
             if let Some((_, o)) = self.of(d).outs().iter().find(|(id, _)| id == str_of(d, "id")) {
                 let name = format!("Envío a {}", str_of(d, "name"));
-                l.push(json!([name, "ffmpeg que manda el stream a la plataforma", o.pid(), o.sent.load(SeqCst)]));
+                l.push(json!([name, "ffmpeg que recomprime el video a su bitrate y lo manda", o.pid(), o.sent.load(SeqCst)]));
             }
         }
         for (p, name) in self.previews.iter().zip(["Vista previa de lo que entra", "Vista previa de lo que sale"]) {
@@ -1261,7 +1334,23 @@ mod tests {
         assert!(o.url == "rtmps://kick.test/app/k");
         assert!(c.destinations("bitrate", &json!({ "id": id, "bitrate": 300 })).is_err());
         c.destinations("bitrate", &json!({ "id": id, "bitrate": 6000 })).unwrap();
-        assert!(c.outs()[0].1.bitrate == 6000);
+        assert!(c.outs()[0].1.bitrate.load(SeqCst) == 6000 && c.outs()[0].1.recode);
+        // si el estudio manda otras calidades se le pide, y cambiar no reconecta
+        c.top.store(8000, SeqCst);
+        c.sync();
+        let o = c.outs()[0].1.clone();
+        assert!(!o.recode && c.qualities() == [6000]);
+        c.destinations("bitrate", &json!({ "id": id, "bitrate": 3000 })).unwrap();
+        assert!(Arc::ptr_eq(&o, &c.outs()[0].1) && o.bitrate.load(SeqCst) == 3000 && c.qualities() == [3000]);
+        c.destinations("bitrate", &json!({ "id": id, "bitrate": 9000 })).unwrap();
+        assert!(o.bitrate.load(SeqCst) == 0 && c.qualities().is_empty()); // más que el estudio: lo del estudio
+        add(&c, json!({ "name": "Twitch", "url": "rtmp://x/y", "key": "b" })).unwrap();
+        c.destinations("prioridad", &json!({ "principal": id, "piso": 2000 })).unwrap();
+        assert!(c.qualities().is_empty());
+        c.st.lock().delay = 9.;
+        assert_eq!(c.qualities(), [2000]);
+        let other = c.outs()[1].0.clone();
+        c.destinations("delete", &json!({ "id": other })).unwrap();
         assert!(c.destinations("bitrate", &json!({ "id": "otro", "bitrate": 0 })).is_err());
         c.destinations("delete", &json!({ "id": id })).unwrap();
         assert!(c.outs().is_empty());

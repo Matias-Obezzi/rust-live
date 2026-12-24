@@ -1,5 +1,6 @@
-//! Los ffmpeg del núcleo: uno por destino, los de las vistas previas y los que arman los videos de relleno.
-use super::flv::{self, Part, Reader, Tag};
+//! Lo que sale del núcleo: la conexión con cada destino, las vistas previas y los videos de relleno.
+use super::flv::{self, Part, Reader, Tag, Track};
+use super::rtmp::{Fail, Rtmp};
 use super::{Res, dir, now, read_json, str_of, write_json};
 use crate::model::Encoder;
 use crate::output::{auto_encoder, encoder_ready, hide_key, tool};
@@ -10,8 +11,8 @@ use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering::SeqCst};
+use std::process::{Child, ChildStderr, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -93,6 +94,7 @@ fn encode_args(kbps: u32) -> Vec<String> {
 // ------------------------------------------------------------------ videos de relleno
 
 /// Arma el video de relleno con la misma resolución, fps y bitrate que el stream. Si ya estaba armado igual, usa ese.
+/// shortcut: es uno solo: a las plataformas con menos bitrate les llega también al del estudio. Si alguna se queja, armar uno por calidad.
 pub fn make_filler(cfg: &Value, name: &str) -> Res<Vec<Tag>> {
     if str_of(cfg, "filler_mode") == "rewind" {
         return Ok(vec![]); // sin relleno: se repite lo último que salió
@@ -227,27 +229,39 @@ impl Proc {
     }
 }
 
-type Blob = Arc<[u8]>;
-
-/// Lo que espera para salir por un ffmpeg. `None` adentro: terminar.
+/// Lo que espera para salir. `None` adentro: terminar.
 #[derive(Default)]
 struct Queue {
-    list: Mutex<VecDeque<Option<Blob>>>,
+    list: Mutex<VecDeque<Option<Tag>>>,
     cv: Condvar,
 }
 
 impl Queue {
-    fn push(&self, b: Option<Blob>) {
+    fn push(&self, b: Option<Tag>) {
         self.list.lock().push_back(b);
         self.cv.notify_one();
     }
     /// `None`: no llegó nada en un segundo.
-    fn pop(&self) -> Option<Option<Blob>> {
+    fn pop(&self) -> Option<Option<Tag>> {
         let mut l = self.list.lock();
         if l.is_empty() {
             self.cv.wait_for(&mut l, Duration::from_secs(1));
         }
         l.pop_front()
+    }
+    /// Todo lo que haya, hasta unos 200 KB. Al final avisa si hay que terminar.
+    fn batch(&self) -> (Vec<Tag>, bool) {
+        let mut next = self.pop();
+        let (mut all, mut size) = (vec![], 0);
+        while let Some(Some(t)) = next {
+            size += t.size();
+            all.push(t);
+            if size > 200_000 {
+                return (all, false);
+            }
+            next = self.list.lock().pop_front();
+        }
+        (all, next.is_some())
     }
     fn len(&self) -> usize {
         self.list.lock().len()
@@ -258,7 +272,7 @@ impl Queue {
 }
 
 /// La última config de cada pista, en el orden en que llegaron.
-pub type Headers = Vec<((u8, u8, u8), Tag)>;
+pub type Headers = Vec<(Track, Tag)>;
 
 pub fn put_header(h: &mut Headers, t: &Tag) {
     match h.iter_mut().find(|(k, _)| *k == t.track()) {
@@ -269,32 +283,95 @@ pub fn put_header(h: &mut Headers, t: &Tag) {
 
 // ------------------------------------------------------------------ destinos
 
+/// Elige qué calidad del video sigue. Se cambia en un cuadro clave, sin cortar; mientras la elegida no esté va la principal.
+#[derive(Default)]
+struct Picker {
+    /// kbps de la que se está mandando. 0: la principal. `None`: todavía no arrancó.
+    on: Option<u32>,
+    /// Desde un cuadro clave de otra calidad, por si la elegida no viene. Con el audio de ese rato.
+    stash: Vec<Tag>,
+}
+
+impl Picker {
+    /// ms que se espera a la elegida.
+    const WAIT: i64 = 100;
+
+    fn step(&mut self, t: Tag, want: u32) -> Vec<Tag> {
+        let key = t.kind() == Part::Key;
+        let lane = self.stash.first().map(|s| s.kbps);
+        if t.typ != 9 {
+            if lane.is_none() {
+                return if self.on.is_some() { vec![t] } else { vec![] }; // el video siempre primero
+            }
+            self.stash.push(t);
+        } else if t.kbps == want && (key || self.on == Some(want)) || !key && self.on == Some(t.kbps) && lane != self.on {
+            // la elegida, o la que venía, que sigue
+            let mut out = std::mem::take(&mut self.stash);
+            out.retain(|s| s.typ != 9 && self.on.is_some());
+            self.on = Some(t.kbps);
+            out.push(t);
+            return out;
+        } else if key && (self.on == Some(t.kbps) || t.kbps == 0) {
+            self.stash.retain(|s| s.typ != 9);
+            self.stash.insert(0, t);
+        } else if lane == Some(t.kbps) {
+            self.stash.push(t);
+        }
+        match (self.stash.first(), self.stash.last()) {
+            (Some(a), Some(b)) if b.ts - a.ts > Picker::WAIT => {
+                self.on = Some(a.kbps);
+                std::mem::take(&mut self.stash)
+            }
+            _ => vec![],
+        }
+    }
+}
+
+/// Una conexión con la plataforma.
+#[derive(Default)]
+struct Job {
+    done: AtomicBool,
+    /// Si el video lo recomprime ffmpeg, que también lo manda.
+    proc: Option<Arc<Proc>>,
+}
+
 #[derive(Default)]
 struct OutState {
-    proc: Option<Arc<Proc>>,
+    job: Option<Arc<Job>>,
     q: Arc<Queue>,
+    pick: Picker,
+    /// Las configs que ya se mandaron por esta conexión.
+    told: Headers,
+    last_video: i64,
     /// El que reemplaza (cambió el bitrate o la clave con el stream andando): hasta que ese no cierre no se conecta,
     /// porque la plataforma rechaza una segunda conexión con la misma clave.
     before: Option<Arc<Output>>,
     error: String,
     retry_at: f64,
-    need_key: bool,
     closed: bool,
 }
 
-/// Un destino (Twitch, YouTube, Kick…): su propio ffmpeg y su cola, así uno lento o caído no frena a los demás.
+impl OutState {
+    fn running(&self) -> bool {
+        self.job.as_ref().is_some_and(|j| !j.done.load(SeqCst))
+    }
+}
+
+/// Un destino (Twitch, YouTube, Kick…): su propia conexión y su cola, así uno lento o caído no frena a los demás.
 #[derive(Default)]
 pub struct Output {
     pub url: String,
-    /// kbps propios: se recomprime el video. 0: se manda tal cual llega.
-    pub bitrate: u32,
+    /// kbps propios. 0: el video principal. Se puede cambiar en vivo si el estudio manda esa calidad.
+    pub bitrate: AtomicU32,
+    /// El estudio no puede mandar otra calidad (no hay NVIDIA, o es OBS): la hace ffmpeg.
+    pub recode: bool,
+    /// kbps de la calidad que está saliendo. 0: la principal.
+    pub using: AtomicU32,
     /// La pista del VOD es cosa de Twitch: a los demás no se les manda.
     vod: bool,
     replaced: f64,
     st: Mutex<OutState>,
     pub sent: AtomicU64,
-    /// Bytes que salieron de verdad cuando se recomprime (los cuenta ffmpeg).
-    pub encoded: AtomicU64,
     pub pending: AtomicI64,
     pub drops: AtomicU32,
     pub last_drop: Mutex<f64>,
@@ -304,75 +381,114 @@ pub struct Output {
 }
 
 impl Output {
-    pub fn new(url: String, bitrate: u32, before: Option<Arc<Output>>) -> Arc<Output> {
-        if bitrate > 0 {
+    pub fn new(url: String, bitrate: u32, recode: bool, before: Option<Arc<Output>>) -> Arc<Output> {
+        if recode {
             std::thread::spawn(auto_encoder); // saber cuál hay tarda: que no frene al hilo del stream cuando arranque
         }
         let vod = url.contains("twitch.tv");
         let replaced = if before.is_some() { clock() } else { f64::MIN / 2. };
-        Arc::new(Output { url, bitrate, vod, replaced, st: Mutex::new(OutState { before, ..Default::default() }), ..Default::default() })
+        Arc::new(Output { url, bitrate: bitrate.into(), recode, vod, replaced, st: Mutex::new(OutState { before, ..Default::default() }), ..Default::default() })
     }
 
+    /// El del ffmpeg que recomprime, si hay.
     pub fn pid(&self) -> Option<u32> {
-        self.st.lock().proc.as_ref().filter(|p| p.running()).map(|p| p.pid)
+        self.st.lock().job.as_ref()?.proc.as_ref().filter(|p| p.running()).map(|p| p.pid)
     }
 
     pub fn running(&self) -> bool {
-        self.pid().is_some()
+        self.st.lock().running()
+    }
+
+    /// kbps que le tocan, si entran `input`.
+    pub fn pace(&self, input: u32) -> u32 {
+        match self.using.load(SeqCst) {
+            0 => input,
+            k => input.min(k + 200), // más el audio
+        }
+    }
+
+    /// Segundos de atraso.
+    pub fn late(&self, input: u32) -> f64 {
+        self.pending.load(SeqCst) as f64 / (self.pace(input) as f64 * 125.).max(1.)
     }
 
     pub fn state(&self) -> (&'static str, String) {
         let s = self.st.lock();
-        let live = s.proc.as_ref().is_some_and(|p| p.running());
-        (if live { "live" } else if s.error.is_empty() { "idle" } else { "error" }, s.error.clone())
+        (if s.running() { "live" } else if s.error.is_empty() { "idle" } else { "error" }, s.error.clone())
     }
 
-    /// Lo llama el hilo del stream con el tag ya armado: nunca bloquea.
-    pub fn send(self: &Arc<Output>, blob: &Blob, t: &Tag, headers: &Headers, ts: i64) {
+    /// Lo llama el hilo del stream, con el tiempo ya puesto: nunca bloquea.
+    pub fn send(self: &Arc<Output>, t: &Tag, headers: &Headers) {
         let mut s = self.st.lock();
         if s.closed || (t.extra() && !self.vod) {
             return;
         }
-        if !s.proc.as_ref().is_some_and(|p| p.running()) {
-            if t.part != Part::Key || clock() < s.retry_at || (self.bitrate > 0 && !encoder_ready()) || s.before.as_ref().is_some_and(|b| b.running()) {
+        if !s.running() {
+            if t.part != Part::Key || clock() < s.retry_at || (self.recode && !encoder_ready()) || s.before.as_ref().is_some_and(|b| b.running()) {
                 return;
             }
             s.before = None;
-            if let Err(e) = self.start(&mut s, headers, ts) {
+            if let Err(e) = self.start(&mut s, headers) {
                 (s.error, s.retry_at) = (e, clock() + 5.);
                 return;
             }
-        } else if s.need_key {
-            if t.part != Part::Key {
-                return;
-            }
-            s.need_key = false;
         }
-        self.enqueue(&mut s, blob);
+        let want = if self.recode { 0 } else { self.bitrate.load(SeqCst) };
+        for mut t in s.pick.step(t.clone(), want) {
+            if t.typ == 9 {
+                if t.kind() == Part::Key {
+                    self.using.store(t.kbps, SeqCst);
+                    // la config de esa calidad, si no es la que ya tiene
+                    let h = headers.iter().find(|(k, _)| *k == t.track()).map(|(_, h)| Tag { ts: t.ts, kbps: 0, ..h.clone() });
+                    // el video siempre primero: con el audio primero, Kick corta cada 18 s. Twitch lleva todos los audios (el VOD)
+                    let sound = headers.iter().map(|(_, h)| h).filter(|h| h.typ == 8 && (self.vod || !h.extra()));
+                    for h in h.into_iter().chain(sound.map(|h| Tag { ts: t.ts, ..h.clone() })) {
+                        self.tell(&mut s, h);
+                    }
+                }
+                // al pasar de una calidad a otra que no va a la par
+                t.ts = t.ts.max(s.last_video + 1);
+                s.last_video = t.ts;
+            }
+            self.enqueue(&mut s, t);
+        }
     }
 
-    fn enqueue(&self, s: &mut OutState, blob: &Blob) {
+    fn enqueue(&self, s: &mut OutState, t: Tag) {
         // red lenta: con más de MAX_LATE segundos en la cola se tira lo pendiente y sigue en el próximo cuadro clave. La
         // cuenta de paquetes queda por si todavía no hay medida (3000 son 20 a 40 s según los fps y las pistas)
         let (pending, limit) = (self.pending.load(SeqCst), self.limit.load(SeqCst) as i64);
         if (limit > 0 && pending > limit) || s.q.len() > 3000 {
             s.q.clear();
-            s.need_key = true;
+            s.pick = Picker::default();
+            s.told.clear(); // lo tirado podía ser una config
             self.pending.store(0, SeqCst);
             let n = self.drops.fetch_add(1, SeqCst) + 1;
             *self.last_drop.lock() = now();
             log(&format!("[{}] la red no da abasto: se tiró lo atrasado (van {n}).", safe_url(&self.url)));
             return;
         }
-        self.pending.fetch_add(blob.len() as i64, SeqCst);
-        s.q.push(Some(blob.clone()));
+        if s.pick.on.is_none() && t.part != Part::Header {
+            return; // recién tirado
+        }
+        self.pending.fetch_add(t.size(), SeqCst);
+        s.q.push(Some(t));
     }
 
-    pub fn header(&self, blob: &Blob, extra: bool) {
-        let s = self.st.lock();
-        if !s.closed && (self.vod || !extra) && s.proc.as_ref().is_some_and(|p| p.running()) {
-            self.pending.fetch_add(blob.len() as i64, SeqCst);
-            s.q.push(Some(blob.clone()));
+    /// Una config, si no es la última que se mandó.
+    fn tell(&self, s: &mut OutState, t: Tag) {
+        if !s.told.iter().any(|(_, o)| o.track() == t.track() && o.data == t.data) {
+            put_header(&mut s.told, &t);
+            self.pending.fetch_add(t.size(), SeqCst);
+            s.q.push(Some(t));
+        }
+    }
+
+    /// La config del audio. La del video va con su cuadro clave.
+    pub fn header(&self, t: Tag) {
+        let mut s = self.st.lock();
+        if t.typ == 8 && !s.closed && (self.vod || !t.extra()) && s.running() && s.pick.on.is_some() {
+            self.tell(&mut s, t);
         }
     }
 
@@ -391,97 +507,131 @@ impl Output {
         self.pending.store(0, SeqCst);
     }
 
-    fn start(self: &Arc<Output>, s: &mut OutState, headers: &Headers, ts: i64) -> Res<()> {
-        // el video siempre primero: con el audio primero, Kick corta cada 18 s. Twitch lleva todos los audios (el VOD)
-        let mut c = tool("ffmpeg");
-        c.args(["-hide_banner", "-loglevel", "error"]);
-        if self.bitrate > 0 {
-            c.args(["-hwaccel", "auto"]); // se decodifica y se vuelve a codificar solo el video; el audio va tal cual
+    fn start(self: &Arc<Output>, s: &mut OutState, headers: &Headers) -> Res<()> {
+        let mut to = None;
+        let mut job = Job::default();
+        if self.recode {
+            let (p, pipe, err) = self.recoder()?;
+            job.proc = Some(p);
+            to = Some((pipe, err));
         }
-        c.args(["-f", "flv", "-i", "pipe:0", "-map", "0:v:0", "-map", if self.vod { "0:a?" } else { "0:a:0?" }]);
-        if self.bitrate > 0 {
-            c.args(encode_args(self.bitrate)).args(["-c:a", "copy", "-progress", "pipe:1", "-stats_period", "1"]);
-        } else {
-            c.args(["-c", "copy"]);
-        }
-        let mut child = c
-            .args(["-f", "flv", "-y", &self.url])
-            .stdin(Stdio::piped())
-            .stdout(if self.bitrate > 0 { Stdio::piped() } else { Stdio::null() })
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("No se pudo abrir ffmpeg: {e}"))?;
-        let (mut pipe, out, mut err) = (child.stdin.take().unwrap(), child.stdout.take(), child.stderr.take().unwrap());
-        let proc = Proc::new(child);
-        let q = Arc::new(Queue::default());
-        let mut first = flv::HEADER.to_vec();
-        headers.iter().filter(|(_, t)| self.vod || !t.extra()).for_each(|(_, t)| first.extend(t.bytes(ts)));
-        q.push(Some(first.into()));
-        (s.proc, s.q, s.need_key) = (Some(proc.clone()), q.clone(), false);
+        let (job, q) = (Arc::new(job), Arc::new(Queue::default()));
+        (s.job, s.q, s.pick, s.last_video) = (Some(job.clone()), q.clone(), Picker::default(), i64::MIN);
         s.error.clear();
+        s.told.clear();
         self.pending.store(0, SeqCst);
-        self.encoded.store(0, SeqCst);
-
-        let (me, p) = (self.clone(), proc.clone());
-        std::thread::spawn(move || {
-            loop {
-                match q.pop() {
-                    Some(Some(b)) => {
-                        if pipe.write_all(&b).is_err() {
-                            return p.kill();
-                        }
-                        me.sent.fetch_add(b.len() as u64, SeqCst);
-                        let _ = me.pending.fetch_update(SeqCst, SeqCst, |v| Some((v - b.len() as i64).max(0)));
-                    }
-                    Some(None) => break,
-                    None if !p.running() => return,
-                    None => {}
-                }
-            }
-            drop(pipe);
-            if p.wait(Duration::from_secs(5)).is_none() {
-                p.kill();
-            }
-        });
-        if let Some(out) = out {
-            let me = self.clone();
-            std::thread::spawn(move || {
-                for l in BufReader::new(out).lines().map_while(Result::ok) {
-                    if let Some(n) = l.strip_prefix("total_size=").and_then(|v| v.trim().parse().ok()) {
-                        me.encoded.store(n, SeqCst);
-                    }
-                }
-            });
+        self.sent.store(0, SeqCst);
+        // las medidas; las configs van con el primer cuadro clave
+        for (_, h) in headers.iter().filter(|(_, h)| h.typ == 18) {
+            self.tell(s, Tag { ts: 0, ..h.clone() });
         }
         let me = self.clone();
         std::thread::spawn(move || {
-            let mut text = vec![];
-            let _ = err.read_to_end(&mut text);
-            let ok = proc.wait(Duration::from_secs(30)) == Some(true);
+            let end = match (to, &job.proc) {
+                (Some((pipe, err)), Some(p)) => me.feed(&q, p, pipe, err),
+                _ => me.publish(&q),
+            };
             let mut s = me.st.lock();
-            if ok || s.closed {
-                return s.error.clear();
+            if let Err(e) = end
+                && !s.closed
+            {
+                // el servidor puede contestar repitiendo la clave
+                let key = me.url.rsplit('/').next().filter(|k| k.len() > 3).unwrap_or("\0");
+                let text = e.text().replace(&me.url, &safe_url(&me.url)).replace(key, "***");
+                log(&format!("[{}] {}", safe_url(&me.url), hide_key(text.trim())));
+                s.retry_at = clock() + 5.; // no martillar la plataforma si la clave está mal
+                s.error = me.explain(&e).into();
+            } else {
+                s.error.clear();
             }
-            let text = String::from_utf8_lossy(&text).replace(&me.url, &safe_url(&me.url));
-            log(&format!("[{}] ffmpeg terminó con error: {}", safe_url(&me.url), hide_key(text.trim())));
-            s.retry_at = clock() + 5.; // no martillar la plataforma si la clave está mal
-            s.error = me.explain(&text).into();
+            job.done.store(true, SeqCst);
         });
         Ok(())
     }
 
-    /// Mensajes propios: los de ffmpeg dicen "I/O error" para todo.
-    fn explain(&self, text: &str) -> &'static str {
+    /// Manda la cola hasta que haya que terminar.
+    fn publish(&self, q: &Queue) -> Result<(), Fail> {
+        let mut r = Rtmp::publish(&self.url)?;
+        loop {
+            let (tags, end) = q.batch();
+            self.sent.fetch_add(r.send(&tags)? as u64, SeqCst);
+            self.done(&tags);
+            if end {
+                r.close();
+                return Ok(());
+            }
+        }
+    }
+
+    fn done(&self, tags: &[Tag]) {
+        let n: i64 = tags.iter().map(Tag::size).sum();
+        let _ = self.pending.fetch_update(SeqCst, SeqCst, |v| Some((v - n).max(0)));
+    }
+
+    /// ffmpeg decodifica y vuelve a codificar solo el video; el audio va tal cual.
+    fn recoder(self: &Arc<Output>) -> Res<(Arc<Proc>, ChildStdin, ChildStderr)> {
+        let mut child = tool("ffmpeg")
+            .args("-hide_banner -loglevel error -hwaccel auto -f flv -i pipe:0 -map 0:v:0 -map".split(' '))
+            .arg(if self.vod { "0:a?" } else { "0:a:0?" })
+            .args(encode_args(self.bitrate.load(SeqCst)))
+            .args("-c:a copy -progress pipe:1 -stats_period 1 -f flv -y".split(' '))
+            .arg(&self.url)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("No se pudo abrir ffmpeg: {e}"))?;
+        let (pipe, out, err) = (child.stdin.take().unwrap(), child.stdout.take().unwrap(), child.stderr.take().unwrap());
+        let me = self.clone();
+        std::thread::spawn(move || {
+            for l in BufReader::new(out).lines().map_while(Result::ok) {
+                if let Some(n) = l.strip_prefix("total_size=").and_then(|v| v.trim().parse().ok()) {
+                    me.sent.store(n, SeqCst); // lo que sale, no lo que entra
+                }
+            }
+        });
+        Ok((Proc::new(child), pipe, err))
+    }
+
+    fn feed(&self, q: &Queue, p: &Proc, mut pipe: ChildStdin, mut err: ChildStderr) -> Result<(), Fail> {
+        let text = std::thread::spawn(move || {
+            let mut text = vec![];
+            let _ = err.read_to_end(&mut text);
+            String::from_utf8_lossy(&text).into_owned()
+        });
+        let mut ok = pipe.write_all(flv::HEADER).is_ok();
+        while ok && p.running() {
+            let (tags, end) = q.batch();
+            ok = tags.iter().all(|t| pipe.write_all(&t.bytes(t.ts)).is_ok());
+            self.done(&tags);
+            if end {
+                break;
+            }
+        }
+        drop(pipe);
+        let ok = p.wait(Duration::from_secs(5));
+        p.kill();
+        let text = text.join().unwrap_or_default();
+        if ok == Some(true) {
+            return Ok(());
+        }
         let t = text.to_lowercase();
-        if ["resolve", "connection to tcp", "refused", "timed out"].iter().any(|w| t.contains(w)) {
-            "No se pudo conectar con el servidor: revisá la URL y tu internet."
-        } else if t.contains("error opening output") && clock() - self.replaced < 90. {
-            // recién reemplazado: la plataforma todavía tiene la conexión anterior (Twitch la guarda hasta ~30 s)
-            "Esperando que la plataforma suelte la conexión anterior; reintentando."
+        Err(if ["resolve", "connection to tcp", "refused", "timed out"].iter().any(|w| t.contains(w)) {
+            Fail::Connect(text)
         } else if t.contains("error opening output") {
-            "La plataforma rechazó la conexión: revisá la clave de transmisión."
+            Fail::Rejected(text)
         } else {
-            "Se cortó la conexión con la plataforma; reintentando."
+            Fail::Cut(text)
+        })
+    }
+
+    fn explain(&self, e: &Fail) -> &'static str {
+        match e {
+            Fail::Connect(_) => "No se pudo conectar con el servidor: revisá la URL y tu internet.",
+            // recién reemplazado: la plataforma todavía tiene la conexión anterior (Twitch la guarda hasta ~30 s)
+            Fail::Rejected(_) if clock() - self.replaced < 90. => "Esperando que la plataforma suelte la conexión anterior; reintentando.",
+            Fail::Rejected(_) => "La plataforma rechazó la conexión: revisá la clave de transmisión.",
+            Fail::Cut(_) => "Se cortó la conexión con la plataforma; reintentando.",
         }
     }
 }
@@ -508,7 +658,7 @@ impl Preview {
     }
 
     pub fn feed(&self, t: &Tag, ts: i64) {
-        if t.typ != 9 {
+        if t.typ != 9 || t.part == Part::Alt {
             return;
         }
         let mut s = self.0.lock();
@@ -524,13 +674,13 @@ impl Preview {
         if s.need_key {
             let Some(h) = s.header.clone().filter(|_| t.part == Part::Key) else { return };
             s.need_key = false;
-            s.q.push(Some(h.bytes(ts).into()));
+            s.q.push(Some(Tag { ts, ..h }));
         }
         if s.q.len() > 120 {
             s.need_key = true; // el decodificador quedó atrás: se saltea hasta el próximo cuadro clave
             return;
         }
-        s.q.push(Some(t.bytes(ts).into()));
+        s.q.push(Some(Tag { ts, ..t.clone() }));
     }
 
     pub fn stop(&self) {
@@ -574,8 +724,8 @@ impl PreviewState {
         std::thread::spawn(move || {
             let mut ok = pipe.write_all(b"FLV\x01\x01\x00\x00\x00\x09\x00\x00\x00\x00").is_ok(); // solo video
             while ok && proc.running() {
-                if let Some(Some(b)) = q.pop() {
-                    ok = pipe.write_all(&b).is_ok();
+                if let Some(Some(t)) = q.pop() {
+                    ok = pipe.write_all(&t.bytes(t.ts)).is_ok();
                 }
             }
         });
@@ -605,22 +755,47 @@ mod tests {
 
     #[test]
     fn slow_network_drops_what_is_late() {
-        let o = Output::new("rtmps://kick/app/secreta".into(), 0, None);
-        let blob: Blob = vec![0; 100].into();
-        let mut s = OutState::default();
-        (0..3001).for_each(|_| o.enqueue(&mut s, &blob));
+        let o = Output::new("rtmps://kick/app/secreta".into(), 0, false, None);
+        let tag = Tag::new(9, 0, &[0x27; 85]); // 100 bytes
+        let mut s = OutState { pick: Picker { on: Some(0), stash: vec![] }, ..Default::default() };
+        (0..3001).for_each(|_| o.enqueue(&mut s, tag.clone()));
         assert!(o.pending.load(SeqCst) == 300_100 && o.drops.load(SeqCst) == 0);
-        o.enqueue(&mut s, &blob);
-        assert!(o.drops.load(SeqCst) == 1 && o.pending.load(SeqCst) == 0 && s.need_key && s.q.len() == 0);
+        o.enqueue(&mut s, tag.clone());
+        assert!(o.drops.load(SeqCst) == 1 && o.pending.load(SeqCst) == 0 && s.pick.on.is_none() && s.q.len() == 0);
+        o.enqueue(&mut s, tag.clone());
+        assert!(s.q.len() == 0); // hasta un cuadro clave no sigue
         o.limit.store(1_250_000, SeqCst); // con la medida, se tira por segundos y no por cantidad de paquetes
         o.pending.store(1_300_000, SeqCst);
-        o.enqueue(&mut s, &blob);
+        o.enqueue(&mut s, tag);
         assert_eq!(o.drops.load(SeqCst), 2);
     }
 
     #[test]
+    fn changes_quality_on_a_key_frame() {
+        let v = |ts, key: bool, kbps| Tag::new(9, ts, if key { b"\x17\x01\0\0\0v" } else { b"\x27\x01\0\0\0v" }).of(kbps);
+        let a = |ts| Tag::new(8, ts, b"\xaf\x01a");
+        let mut p = Picker::default();
+        let mut run = |tags: Vec<Tag>, want| tags.into_iter().flat_map(|t| p.step(t, want)).map(|t| (t.typ, t.ts, t.kbps)).collect::<Vec<_>>();
+        assert_eq!(run(vec![a(0), v(0, false, 0), v(10, true, 0), a(12), v(26, false, 0)], 0), [(9, 10, 0), (8, 12, 0), (9, 26, 0)]);
+        // la otra calidad: espera su cuadro clave y no repite el principal
+        assert_eq!(run(vec![v(42, false, 0), v(42, false, 2500)], 2500), [(9, 42, 0)]);
+        assert_eq!(run(vec![v(58, true, 0), a(58), v(58, true, 2500), v(74, false, 0), v(74, false, 2500)], 2500), [(8, 58, 0), (9, 58, 2500), (9, 74, 2500)]);
+        // los cuadros clave que no coinciden no la cortan
+        assert_eq!(run(vec![v(90, true, 0), v(90, false, 2500), v(106, false, 0), v(106, false, 2500)], 2500), [(9, 90, 2500), (9, 106, 2500)]);
+        // el relleno viene en una sola: sigue con esa, entera
+        let filler: Vec<Tag> = (0..9).map(|i| v(122 + i * 16, i == 0, 0)).collect();
+        assert_eq!(run(filler, 2500), (0..9).map(|i| (9, 122 + i * 16, 0)).collect::<Vec<_>>());
+        // y vuelve a la elegida, aunque llegue a destiempo
+        assert_eq!(run(vec![v(270, false, 0), v(275, true, 2500), v(286, false, 0), v(291, false, 2500)], 2500), [(9, 270, 0), (9, 275, 2500), (9, 291, 2500)]);
+        // de una calidad a otra, las dos juntas
+        let next = vec![v(300, true, 0), v(300, true, 2500), v(300, true, 4000), v(316, false, 2500), v(316, false, 4000)];
+        assert_eq!(run(next, 4000), [(9, 300, 4000), (9, 316, 4000)]);
+        assert_eq!(run(vec![v(332, true, 0), v(332, true, 4000), v(348, false, 0)], 0), [(9, 332, 0), (9, 348, 0)]);
+    }
+
+    #[test]
     fn only_twitch_gets_the_vod_track() {
-        assert!(Output::new("rtmp://live.twitch.tv/app/x".into(), 0, None).vod && !Output::new("rtmps://kick/app/x".into(), 0, None).vod);
+        assert!(Output::new("rtmp://live.twitch.tv/app/x".into(), 0, false, None).vod && !Output::new("rtmps://kick/app/x".into(), 0, false, None).vod);
         assert_eq!(dest_url(&json!({ "url": "rtmp://live.twitch.tv/app/", "key": "abc" })), "rtmp://live.twitch.tv/app/abc");
         assert_eq!(safe_url("rtmp://live.twitch.tv/app/abc"), "rtmp://live.twitch.tv/app/***");
     }

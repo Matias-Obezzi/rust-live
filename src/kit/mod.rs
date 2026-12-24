@@ -14,6 +14,7 @@ pub mod net;
 pub mod outputs;
 pub mod panel;
 pub mod priority;
+pub mod rtmp;
 pub mod scenes;
 pub mod screens;
 

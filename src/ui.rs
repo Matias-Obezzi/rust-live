@@ -1020,6 +1020,13 @@ impl App {
         // si el núcleo justo no contesta no se sabe qué quiere: se deja como está
         let sure = !self.streaming || !self.sh.kit.lock().state.is_null();
         let running = self.sh.outputs.lock().vertical.is_some();
+        if sure {
+            let k = self.sh.kit.lock();
+            let want = [false, true].map(|up| if s.stream.via_kit { k.qualities(up) } else { vec![] });
+            drop(k);
+            let mut o = self.sh.outputs.lock();
+            want.into_iter().zip([false, true]).for_each(|(w, up)| o.qualities(up, w));
+        }
         match to {
             Some(port) if !running && Instant::now() >= self.tall_at => match Output::stream(&s.upright(), port) {
                 Ok(o) => self.sh.outputs.lock().vertical = Some(o),

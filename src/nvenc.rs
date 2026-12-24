@@ -1,6 +1,7 @@
-//! NVENC directo: el cuadro pasa de la textura al codificador sin salir de la placa. A ffmpeg le llega ya comprimido,
-//! envuelto en MPEG-TS para que cada cuadro lleve su tiempo.
+//! NVENC directo: el cuadro pasa de la textura al codificador sin salir de la placa. Sale ya comprimido: en MPEG-TS para ffmpeg, que
+//! graba, o en FLV para transmitir. En los dos cada cuadro lleva su tiempo.
 use crate::gpu::Nv12;
+use crate::kit::flv::Tag;
 use mini_nvcodec::guids::*;
 use mini_nvcodec::nvenc_sys::*;
 use mini_nvcodec::{NvencApi, try_init_nvenc};
@@ -44,7 +45,9 @@ type Res<T> = Result<T, String>;
 
 /// Una salida que recibe el video. Cada una lleva su reloj: puede sumarse, pausar e irse sin que las otras se enteren.
 pub struct Sink {
-    ts: Mutex<Ts>,
+    wrap: Mutex<Wrap>,
+    /// Para transmitir en otra calidad, además de la principal.
+    pub extra: bool,
     tx: SyncSender<Res<Vec<u8>>>,
 }
 
@@ -52,11 +55,27 @@ pub type Sinks = Arc<Vec<Arc<Sink>>>;
 
 impl Sink {
     pub fn new(hevc: bool, tx: SyncSender<Res<Vec<u8>>>) -> Arc<Sink> {
-        Arc::new(Sink { ts: Mutex::new(Ts::new(hevc)), tx })
+        Arc::new(Sink { wrap: Mutex::new(Wrap::Ts(Ts::new(hevc))), extra: false, tx })
     }
-    /// El codificador se rompió: no va a llegar más nada.
+    /// Para transmitir. `kbps`: 0 si es el video principal. `from`: en qué cuadro de la transmisión empieza.
+    pub fn live(kbps: u32, from: u64, tx: SyncSender<Res<Vec<u8>>>) -> Arc<Sink> {
+        let f = Flv { kbps, clock: Clock { n: from as i64, base: 0 }, config: vec![] };
+        Arc::new(Sink { wrap: Mutex::new(Wrap::Flv(f)), extra: kbps > 0, tx })
+    }
+    /// El codificador se rompió: no va a llegar más nada. Sin una calidad de más, la transmisión sigue.
     pub fn fail(&self, e: &str) {
-        let _ = self.tx.send(Err(e.into()));
+        if !self.extra {
+            let _ = self.tx.send(Err(e.into()));
+        }
+    }
+}
+
+impl Drop for Sink {
+    fn drop(&mut self) {
+        // que no se quede esperando más de esta calidad
+        if let Wrap::Flv(Flv { kbps: k @ 1.., .. }) = self.wrap.get_mut() {
+            let _ = self.tx.send(Ok(Tag::new(9, 0, &[]).of(*k).bytes(0)));
+        }
     }
 }
 
@@ -245,7 +264,11 @@ impl Session {
             let data = std::slice::from_raw_parts(l.bitstreamBufferPtr as *const u8, l.bitstreamSizeInBytes as usize);
             for s in to.iter() {
                 let mut out = Vec::with_capacity(data.len() + data.len() / 32 + 1024);
-                let _ = s.ts.lock().frame(&mut out, data, l.outputTimeStamp, l.pictureType == NV_ENC_PIC_TYPE::IDR, self.cfg.fps);
+                let (shown, key) = (l.outputTimeStamp, l.pictureType == NV_ENC_PIC_TYPE::IDR);
+                match &mut *s.wrap.lock() {
+                    Wrap::Ts(w) => _ = w.frame(&mut out, data, shown, key, self.cfg.fps),
+                    Wrap::Flv(w) => w.frame(&mut out, data, shown, key, self.cfg.fps),
+                }
                 let _ = s.tx.send(Ok(out)); // si esa salida se cayó, las otras siguen
             }
             let _ = (self.api.nvEncUnlockBitstream)(self.enc, bits);
@@ -299,16 +322,109 @@ impl Drop for Session {
     }
 }
 
+enum Wrap {
+    Ts(Ts),
+    Flv(Flv),
+}
+
+#[derive(Default)]
+struct Clock {
+    /// Cuadros escritos, que es también el orden en que se decodifican.
+    n: i64,
+    /// En qué cuadro del codificador empezó a contar esta salida, sin las pausas.
+    base: i64,
+}
+
+impl Clock {
+    /// Cuándo se muestra y cuándo se decodifica, en cuadros. `shown`: qué número de cuadro es en pantalla. Con cuadros B no salen en
+    /// ese orden.
+    fn tick(&mut self, shown: u64, key: bool) -> (u64, u64) {
+        // al llegar un cuadro clave ya salieron todos los de antes: ahí los dos relojes se emparejan
+        if key {
+            self.base = shown as i64 - self.n;
+        }
+        self.n += 1;
+        ((shown as i64 - self.base) as u64 + B_FRAMES as u64, self.n as u64 - 1)
+    }
+}
+
+/// Lo que ffmpeg le agrega al principio al AAC, en ms.
+const PRIMING: u64 = 1024 / 48;
+
+/// Cuánto se corre el video y cuánto el audio, en ms, para que salgan juntos: uno espera a los cuadros B y el otro al codificador.
+pub fn shift(fps: u32) -> (i64, i64) {
+    let late = B_FRAMES as u64 * 1000 / fps as u64;
+    (PRIMING.saturating_sub(late) as i64, late.saturating_sub(PRIMING) as i64)
+}
+
+/// H.264 en FLV, como va por RTMP.
+struct Flv {
+    kbps: u32,
+    clock: Clock,
+    config: Vec<u8>,
+}
+
+impl Flv {
+    fn frame(&mut self, out: &mut Vec<u8>, data: &[u8], shown: u64, key: bool, fps: u32) {
+        let (pts, dts) = self.clock.tick(shown, key);
+        let ms = |n: u64| (n * 1000 / fps as u64) as i64 + shift(fps).0;
+        let (mut sps, mut pps, mut body) = (&data[..0], &data[..0], vec![if key { 0x17 } else { 0x27 }, 1]);
+        body.extend(&(ms(pts) as u32 - ms(dts) as u32).to_be_bytes()[1..]);
+        for n in nals(data) {
+            match n[0] & 31 {
+                7 => sps = n,
+                8 => pps = n,
+                9 => {}
+                _ => {
+                    body.extend((n.len() as u32).to_be_bytes());
+                    body.extend_from_slice(n);
+                }
+            }
+        }
+        if sps.len() > 3 && !pps.is_empty() {
+            let mut c = vec![0x17, 0, 0, 0, 0, 1, sps[1], sps[2], sps[3], 0xFF, 0xE1];
+            c.extend((sps.len() as u16).to_be_bytes());
+            c.extend_from_slice(sps);
+            c.push(1);
+            c.extend((pps.len() as u16).to_be_bytes());
+            c.extend_from_slice(pps);
+            if sps[1] == 100 {
+                c.extend([0xFD, 0xF8, 0xF8, 0]); // 4:2:0 de 8 bits
+            }
+            if c != self.config {
+                out.extend(Tag::new(9, ms(dts), &c).of(self.kbps).bytes(ms(dts)));
+                self.config = c;
+            }
+        }
+        out.extend(Tag::new(9, ms(dts), &body).of(self.kbps).bytes(ms(dts)));
+    }
+}
+
+/// Las partes de un cuadro, separadas por 00 00 01.
+fn nals(d: &[u8]) -> Vec<&[u8]> {
+    let mut marks = vec![];
+    let mut i = 0;
+    while i + 3 <= d.len() {
+        if d[i + 2] > 1 {
+            i += 3;
+        } else if d[i..i + 3] == [0, 0, 1] {
+            marks.push(i);
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    let ends = marks.iter().skip(1).copied().chain([d.len()]);
+    marks.iter().zip(ends).map(|(a, b)| &d[a + 3..b]).map(|n| &n[..n.iter().rposition(|b| *b != 0).map_or(0, |i| i + 1)]).filter(|n| !n.is_empty()).collect()
+}
+
 const PMT: u16 = 0x1000;
 const VIDEO: u16 = 0x100;
 
 /// MPEG-TS con un solo video: lo justo para que ffmpeg sepa cuándo va cada cuadro.
 struct Ts {
     hevc: bool,
-    /// Cuadros escritos, que es también el orden en que se decodifican.
-    n: u64,
-    /// En qué cuadro del codificador empezó a contar esta salida, sin las pausas.
-    base: u64,
+    clock: Clock,
     /// Contador de paquetes de cada canal: tablas y video.
     count: [u8; 2],
     buf: Vec<u8>,
@@ -316,19 +432,13 @@ struct Ts {
 
 impl Ts {
     fn new(hevc: bool) -> Ts {
-        Ts { hevc, n: 0, base: 0, count: [0; 2], buf: vec![] }
+        Ts { hevc, clock: Clock::default(), count: [0; 2], buf: vec![] }
     }
 
-    /// `shown`: qué número de cuadro es en pantalla. Con cuadros B no salen en ese orden.
     fn frame(&mut self, out: &mut impl Write, data: &[u8], shown: u64, key: bool, fps: u32) -> io::Result<()> {
         let at = |n: u64| (n * 90_000 / fps as u64) & 0x1_FFFF_FFFF;
-        // al llegar un cuadro clave ya salieron todos los de antes: ahí los dos relojes se emparejan
-        if key {
-            self.base = shown - self.n;
-        }
-        let shown = shown - self.base;
-        let (pts, dts) = (at(shown + B_FRAMES as u64), at(self.n));
-        self.n += 1;
+        let (pts, dts) = self.clock.tick(shown, key);
+        let (pts, dts) = (at(pts), at(dts));
         self.buf.clear();
         if key {
             self.tables();
@@ -394,6 +504,20 @@ fn crc(data: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_frame_becomes_tags() {
+        assert_eq!(nals(b"\0\0\0\x01\x09\x10\0\0\0\x01\x65ab\0c\0\0\x01\x41d\0"), [&b"\x09\x10"[..], b"\x65ab\0c", b"\x41d"]);
+        let mut f = Flv { kbps: 2500, clock: Clock { n: 120, base: 0 }, config: vec![] };
+        let mut out = vec![];
+        f.frame(&mut out, b"\0\0\0\x01\x67\x64\0\x2a.\0\0\x01\x68p\0\0\x01\x65k", 0, true, 60);
+        f.frame(&mut out, b"\0\0\x01\x41b", 3, false, 60);
+        let t: Vec<Tag> = crate::kit::flv::Reader::bare(&out[..]).collect();
+        use crate::kit::flv::Part::*;
+        assert_eq!(t.iter().map(|t| (t.ts, t.kbps, t.kind())).collect::<Vec<_>>(), [(2000, 2500, Header), (2000, 2500, Key), (2016, 2500, Frame)]);
+        assert!(t[1].data[..] == *b"\x17\x01\0\0\x21\0\0\0\x02\x65k" && t[2].data[4] == 67); // se muestra 4 cuadros después
+        assert_eq!([shift(60), shift(120)], [(0, 12), (5, 0)]);
+    }
 
     #[test]
     fn packets_are_whole_and_carry_their_time() {

@@ -293,8 +293,8 @@ const AYUDA = (
         plataforma manda mucho menos, tu conexión no da abasto.
       </li>
       <li>
-        Los ffmpeg aparecen solo mientras trabajan: la recepción y los envíos con el estudio transmitiendo, y las vistas previas con
-        el panel de Delay abierto.
+        Los ffmpeg del núcleo aparecen solo mientras trabajan: las vistas previas con el panel de Delay abierto, la recepción si
+        transmitís desde otro programa, y un envío si hay que recomprimirle el video. Lo demás lo manda el núcleo.
       </li>
       <li>
         Los gráficos de red guardan los últimos 30 minutos con stream, en memoria: se borran al reiniciar el núcleo. El de CPU, que

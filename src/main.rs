@@ -16,6 +16,7 @@ mod gpu;
 mod guardian;
 mod guide;
 mod kit;
+mod live;
 mod model;
 mod nvenc;
 mod obsws;
