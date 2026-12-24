@@ -27,6 +27,7 @@ pub struct Capture {
     /// directo en color común quema todo lo que pase de 80 nits.
     pub white: Option<f32>,
     pub tex: Option<Tex>,
+    fps: u32,
 }
 
 pub fn screen_item(handle: isize) -> Result<GraphicsCaptureItem> {
@@ -51,10 +52,18 @@ impl Capture {
         // según la versión de Windows estas opciones pueden no estar: se captura igual
         let _ = session.SetIsCursorCaptureEnabled(cursor);
         let _ = session.SetIsBorderRequired(false);
-        let _ = session.SetMinUpdateInterval(windows::Foundation::TimeSpan { Duration: 10_000_000 / 120 }); // alcanza para 60 y no copia los 240 de un juego
         session.StartCapture()?;
         let (window, client) = window.map_or((None, false), |(h, c)| (Some(h), c));
-        Ok(Capture { device, pool, session, size, window, client, screen, white, tex: None })
+        Ok(Capture { device, pool, session, size, window, client, screen, white, tex: None, fps: 0 })
+    }
+
+    /// Pide a Windows el doble de los cuadros que se usan: así llegan todos con cualquier frecuencia de pantalla, y no se copian los
+    /// 240 de un juego.
+    pub fn pace(&mut self, fps: u32) {
+        if self.fps != fps {
+            self.fps = fps;
+            let _ = self.session.SetMinUpdateInterval(windows::Foundation::TimeSpan { Duration: 5_000_000 / fps.max(1) as i64 });
+        }
     }
 
     /// Si la ventana que captura sigue abierta. También hay que abrirla de nuevo si pasó a una pantalla con HDR, o al revés.
@@ -129,6 +138,8 @@ mod tests {
                     h
                 };
                 let mut c = Capture::new(&gpu, window_item(h).unwrap(), false, None, Some((h, true))).unwrap();
+                c.pace(60);
+                let mut frames = 0;
                 let mut got = [0u8; 4];
                 for _ in 0..40 {
                     unsafe {
@@ -140,7 +151,7 @@ mod tests {
                     }
                     std::thread::sleep(std::time::Duration::from_millis(16));
                     assert!(c.still_open());
-                    c.poll(&gpu).unwrap();
+                    frames += c.poll(&gpu).unwrap() as u32;
                 }
                 if let Some(t) = &c.tex {
                     let out = gpu.texture(t.w, t.h, crate::gpu::RGBA, None).unwrap();
@@ -150,7 +161,7 @@ mod tests {
                     got = px[(out.h / 2 * out.w + out.w / 2) as usize * 4..][..4].try_into().unwrap();
                 }
                 unsafe { DestroyWindow(h).unwrap() };
-                println!("{} blanco {:?}: {want:?} -> {got:?}", s.id, c.white);
+                println!("{} ({frames} cuadros de 40) blanco {:?}: {want:?} -> {got:?}", s.id, c.white);
                 assert!(got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 3), "{}: {got:?}, esperaba {want:?}", s.id);
             }
         }

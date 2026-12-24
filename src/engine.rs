@@ -188,6 +188,7 @@ impl Live {
             Imp::Capture(_) if self.last_used.elapsed() > CAPTURE_REST => (self.imp, self.raw, self.out, self.retry) = (Imp::None, None, None, Instant::now()),
             Imp::Capture(c) => {
                 let white = c.white;
+                c.pace(sh.project().settings.fps);
                 self.fresh |= c.poll(gpu)?;
                 self.raw = c.tex.clone();
                 let open = c.still_open();
@@ -260,6 +261,7 @@ impl Live {
                     *cap = Some(Box::new(Capture::new(gpu, item, false, None, None)?));
                 }
                 if let Some(c) = cap {
+                    c.pace(sh.project().settings.fps);
                     self.fresh |= c.poll(gpu)?;
                     self.raw = c.tex.clone();
                 }
